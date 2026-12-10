@@ -1,12 +1,12 @@
 {
-    "name": "praisonai/moodle-mod_praisonslotpoll",
+    "name": "praisonai/moodle-slot-poll",
     "description": "PraisonAI Slot Poll — Time-slot scheduling poll activity module for Moodle 4.5 LTS to 5.3 LTS.",
     "type": "moodle-mod",
     "license": "GPL-3.0-or-later",
-    "homepage": "https://github.com/MervinPraison/moodle-mod_praisonslotpoll",
+    "homepage": "https://github.com/MervinPraison/moodle-slot-poll",
     "support": {
-        "issues": "https://github.com/MervinPraison/moodle-mod_praisonslotpoll/issues",
-        "source": "https://github.com/MervinPraison/moodle-mod_praisonslotpoll"
+        "issues": "https://github.com/MervinPraison/moodle-slot-poll/issues",
+        "source": "https://github.com/MervinPraison/moodle-slot-poll"
     },
     "authors": [
         {
@@ -15,6 +15,9 @@
     ],
     "require": {
         "php": ">=8.1",
-        "moodle/composer-installer": "*"
+        "moodle/composer-installer": "^1.0"
+    },
+    "extra": {
+        "installer-name": "praisonslotpoll"
     }
 }

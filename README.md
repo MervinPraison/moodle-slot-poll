@@ -31,7 +31,7 @@ A modern, accessible Moodle activity module for scheduling group sessions, offic
 ### Via Composer (Moodle 5.2+)
 
 ```bash
-composer require praisonai/moodle-mod_praisonslotpoll
+composer require praisonai/moodle-slot-poll
 ```
 
 ## License

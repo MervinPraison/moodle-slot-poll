@@ -2,6 +2,11 @@
 
 All notable changes to **PraisonAI Slot Poll (`mod_praisonslotpoll`)** are documented in this file.
 
+## [2.0.2] - 2026-12-10
+
+### Changed
+- Simplified public repository URL to `https://github.com/MervinPraison/moodle-slot-poll` and Composer package name to `praisonai/moodle-slot-poll` with explicit `extra.installer-name = "praisonslotpoll"` for `moodle/composer-installer`.
+
 ## [2.0.1] - 2026-12-10
 
 ### Security
