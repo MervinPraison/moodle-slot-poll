@@ -138,13 +138,10 @@ class view_page implements renderable, templatable {
         }
 
         $windowlabel = $this->get_window_label((int)($instance->closeat ?? 0), $isclosed);
-        $introhtml = $this->get_intro_html($instance, (int)$cm->id);
         $aiavailable = $canconfirm && !$isconfirmed && ai_helper::is_available($context, $this->userid);
 
         return [
             'pollname' => format_string($instance->name, true, ['context' => $context]),
-            'hasintro' => $introhtml !== '',
-            'introhtml' => $introhtml,
             'groupmenu' => $this->groupmenu,
             'statuslabel' => $this->get_status_label($isconfirmed, $isclosed, $isvotingopen),
             'timezonelabel' => core_date::get_user_timezone(),
@@ -429,25 +426,6 @@ class view_page implements renderable, templatable {
             'note' => trim($confirmnote),
             'icalurl' => $icalurl->out(false),
         ];
-    }
-
-    /**
-     * Render the activity intro HTML when the page activity header does not already handle it.
-     *
-     * @param \stdClass $instance Activity instance record.
-     * @param int $cmid Course module ID.
-     * @return string
-     */
-    private function get_intro_html(\stdClass $instance, int $cmid): string {
-        global $PAGE;
-
-        $headerhandlesintro = isset($PAGE->activityheader)
-            && method_exists($PAGE->activityheader, 'is_description_allowed')
-            && $PAGE->activityheader->is_description_allowed();
-        if (!$headerhandlesintro && !empty(trim(strip_tags((string)($instance->intro ?? ''))))) {
-            return format_module_intro('praisonslotpoll', $instance, $cmid);
-        }
-        return '';
     }
 
     /**

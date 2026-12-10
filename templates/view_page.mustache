@@ -22,8 +22,6 @@
     Example context (json):
     {
         "pollname": "Project Review Meeting",
-        "hasintro": true,
-        "introhtml": "<p>Pick the times that work best for you.</p>",
         "groupmenu": "",
         "statuslabel": "Open for voting",
         "timezonelabel": "Europe/London",
@@ -97,12 +95,6 @@
             {{{groupmenu}}}
         </div>
     {{/groupmenu}}
-
-    {{#hasintro}}
-        <div class="mod-praisonslotpoll-intro">
-            {{{introhtml}}}
-        </div>
-    {{/hasintro}}
 
     <div class="mod-praisonslotpoll-meta" role="region" aria-label="{{#str}}pollsummary, mod_praisonslotpoll{{/str}}">
         <span class="mod-praisonslotpoll-meta-item">

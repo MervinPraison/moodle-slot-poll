@@ -4,6 +4,9 @@ All notable changes to **PraisonAI Slot Poll (`mod_praisonslotpoll`)** are docum
 
 ## [2.0.2] - 2026-12-10
 
+### Fixed
+- Removed redundant manual activity intro rendering from `view_page` so Moodle 4.5–5.3 `activity_header` no longer displays the poll description twice.
+
 ### Changed
 - Simplified public repository URL to `https://github.com/MervinPraison/moodle-slot-poll` and Composer package name to `praisonai/moodle-slot-poll` with explicit `extra.installer-name = "praisonslotpoll"` for `moodle/composer-installer`.
 
