@@ -42,6 +42,9 @@ $manager = manager::create_from_coursemodule($cm, $course, $instance);
 if (!$manager->is_confirmed()) {
     throw new \moodle_exception('pollnotconfirmed', 'mod_praisonslotpoll');
 }
+if (!$manager->can_user_see_confirmed_slot((int)$USER->id)) {
+    throw new \moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+}
 
 $ics = $manager->build_ical((int)$USER->id);
 $basename = clean_filename($instance->name);

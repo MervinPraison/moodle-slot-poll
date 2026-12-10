@@ -39,6 +39,9 @@ class overview extends \core_courseformat\activityoverviewbase {
     /** @var manager The slot poll manager instance. */
     private manager $manager;
 
+    /** @var array|null Cached group-scoped statistics for teacher overview items. */
+    private ?array $scopedstats = null;
+
     /**
      * Constructor.
      *
@@ -94,14 +97,12 @@ class overview extends \core_courseformat\activityoverviewbase {
      * @return overviewitem|null
      */
     public function get_actions_overview(): ?overviewitem {
-        global $USER;
-
         if (!has_capability('mod/praisonslotpoll:viewreport', $this->context)) {
             return null;
         }
 
-        $groupid = $this->manager->get_effective_group_id((int)$USER->id, 0);
-        $respondents = $this->manager->count_distinct_voters($groupid);
+        $stats = $this->get_scoped_stats();
+        $respondents = $stats['respondents'];
 
         $content = new action_link(
             url: new url('/mod/praisonslotpoll/report.php', ['id' => $this->cm->id]),
@@ -195,16 +196,14 @@ class overview extends \core_courseformat\activityoverviewbase {
      * @return overviewitem|null
      */
     private function get_extra_respondents(): ?overviewitem {
-        global $USER;
-
         if (!has_capability('mod/praisonslotpoll:viewreport', $this->context)) {
             return null;
         }
 
-        $groupid = $this->manager->get_effective_group_id((int)$USER->id, 0);
-        $respondents = $this->manager->count_distinct_voters($groupid);
-        $counts = $this->manager->get_vote_counts($groupid);
-        $options = $this->manager->get_options(false, $groupid);
+        $stats = $this->get_scoped_stats();
+        $respondents = $stats['respondents'];
+        $counts = $stats['counts'];
+        $options = $stats['options'];
 
         $description = '';
         if ($this->manager->is_confirmed()) {
@@ -230,6 +229,94 @@ class overview extends \core_courseformat\activityoverviewbase {
             content: $dialog,
             textalign: text_align::CENTER,
         );
+    }
+
+    /**
+     * Compute respondent counts, per-option tallies, and visible options scoped to the user's allowed groups.
+     *
+     * @return array{respondents: int, counts: array<int, int>, options: array}
+     */
+    private function get_scoped_stats(): array {
+        if ($this->scopedstats !== null) {
+            return $this->scopedstats;
+        }
+
+        if (!$this->needs_filtering_by_groups()) {
+            $this->scopedstats = [
+                'respondents' => $this->manager->count_distinct_voters(0),
+                'counts' => $this->manager->get_vote_counts(0),
+                'options' => $this->manager->get_options(false, 0),
+            ];
+            return $this->scopedstats;
+        }
+
+        $groupids = array_values(array_map('intval', array_keys($this->get_groups_for_filtering())));
+        if (empty($groupids)) {
+            $this->scopedstats = ['respondents' => 0, 'counts' => [], 'options' => []];
+            return $this->scopedstats;
+        }
+
+        if (count($groupids) === 1) {
+            $gid = $groupids[0];
+            $this->scopedstats = [
+                'respondents' => $this->manager->count_distinct_voters($gid),
+                'counts' => $this->manager->get_vote_counts($gid),
+                'options' => $this->manager->get_options(false, $gid),
+            ];
+            return $this->scopedstats;
+        }
+
+        $this->scopedstats = $this->aggregate_multi_group_stats($groupids);
+        return $this->scopedstats;
+    }
+
+    /**
+     * Aggregate deduplicated respondent counts, per-option counts, and options across multiple groups.
+     *
+     * @param int[] $groupids Allowed group IDs.
+     * @return array{respondents: int, counts: array<int, int>, options: array}
+     */
+    private function aggregate_multi_group_stats(array $groupids): array {
+        global $DB;
+
+        $pollid = (int)$this->manager->get_instance()->id;
+        [$insql, $inparams] = $DB->get_in_or_equal($groupids, SQL_PARAMS_NAMED, 'gid');
+        $params = ['pollid' => $pollid] + $inparams;
+
+        $respondents = (int)$DB->count_records_sql(
+            "SELECT COUNT(DISTINCT v.userid)
+               FROM {praisonslotpoll_votes} v
+               JOIN {groups_members} gm ON gm.userid = v.userid AND gm.groupid {$insql}
+              WHERE v.pollid = :pollid",
+            $params
+        );
+
+        $countrecords = $DB->get_records_sql(
+            "SELECT v.optionid, COUNT(DISTINCT v.userid) AS votecount
+               FROM {praisonslotpoll_votes} v
+               JOIN {groups_members} gm ON gm.userid = v.userid AND gm.groupid {$insql}
+              WHERE v.pollid = :pollid
+           GROUP BY v.optionid",
+            $params
+        );
+        $counts = [];
+        foreach ($countrecords as $record) {
+            $counts[(int)$record->optionid] = (int)$record->votecount;
+        }
+
+        [$optinsql, $optinparams] = $DB->get_in_or_equal($groupids, SQL_PARAMS_NAMED, 'ogid');
+        $options = $DB->get_records_select(
+            'praisonslotpoll_options',
+            "pollid = :pollid AND isarchived = 0 AND (groupid = 0 OR groupid {$optinsql})",
+            ['pollid' => $pollid] + $optinparams,
+            'sortorder ASC, timestart ASC, id ASC'
+        );
+
+        return [
+            'respondents' => $respondents,
+            'counts' => $counts,
+            'options' => $options,
+        ];
     }
 
     /**

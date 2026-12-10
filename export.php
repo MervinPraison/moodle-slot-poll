@@ -52,7 +52,7 @@ $groupid = $manager->get_effective_group_id((int)$USER->id, $requestedgroup);
 
 $options = $manager->get_options(false, $groupid);
 $columns = $manager->get_export_columns($options);
-$rows = $manager->get_export_rows($groupid);
+$rows = $manager->get_export_rows($groupid, $options);
 
 $filename = clean_filename($instance->name . '_responses');
 if ($filename === '') {

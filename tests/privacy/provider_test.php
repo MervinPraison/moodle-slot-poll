@@ -64,24 +64,32 @@ final class provider_test extends provider_testcase {
     }
 
     /**
-     * Test provider::get_metadata() describes praisonslotpoll_votes and praisonslotpoll_notifs.
+     * Test provider::get_metadata() describes all personal data tables and subsystem links.
      */
     public function test_get_metadata(): void {
         $collection = new collection('mod_praisonslotpoll');
         $newcollection = provider::get_metadata($collection);
         $items = $newcollection->get_collection();
 
-        $this->assertCount(2, $items);
+        $this->assertCount(5, $items);
 
-        $tables = [];
+        $byname = [];
         foreach ($items as $item) {
-            $tables[$item->get_name()] = $item;
+            $byname[$item->get_name()] = $item;
         }
 
-        $this->assertArrayHasKey('praisonslotpoll_votes', $tables);
-        $this->assertArrayHasKey('praisonslotpoll_notifs', $tables);
+        $this->assertArrayHasKey('praisonslotpoll', $byname);
+        $this->assertArrayHasKey('praisonslotpoll_votes', $byname);
+        $this->assertArrayHasKey('praisonslotpoll_notifs', $byname);
+        $this->assertArrayHasKey('core_ai', $byname);
+        $this->assertArrayHasKey('core_calendar', $byname);
 
-        $votefields = $tables['praisonslotpoll_votes']->get_privacy_fields();
+        $pollfields = $byname['praisonslotpoll']->get_privacy_fields();
+        $this->assertArrayHasKey('confirmedby', $pollfields);
+        $this->assertArrayHasKey('confirmnote', $pollfields);
+        $this->assertArrayHasKey('timeconfirmed', $pollfields);
+
+        $votefields = $byname['praisonslotpoll_votes']->get_privacy_fields();
         $this->assertArrayHasKey('pollid', $votefields);
         $this->assertArrayHasKey('optionid', $votefields);
         $this->assertArrayHasKey('userid', $votefields);
@@ -89,11 +97,13 @@ final class provider_test extends provider_testcase {
         $this->assertArrayHasKey('timecreated', $votefields);
         $this->assertArrayHasKey('timemodified', $votefields);
 
-        $notiffields = $tables['praisonslotpoll_notifs']->get_privacy_fields();
+        $notiffields = $byname['praisonslotpoll_notifs']->get_privacy_fields();
         $this->assertArrayHasKey('pollid', $notiffields);
         $this->assertArrayHasKey('optionid', $notiffields);
         $this->assertArrayHasKey('userid', $notiffields);
+        $this->assertArrayHasKey('groupid', $notiffields);
         $this->assertArrayHasKey('eventtype', $notiffields);
+        $this->assertArrayHasKey('confirmseq', $notiffields);
         $this->assertArrayHasKey('sentby', $notiffields);
         $this->assertArrayHasKey('timesent', $notiffields);
     }
@@ -352,5 +362,80 @@ final class provider_test extends provider_testcase {
         // Poll 2 data remains completely untouched.
         $this->assertSame(1, $DB->count_records('praisonslotpoll_votes', ['pollid' => $poll2->id]));
         $this->assertSame(1, $DB->count_records('praisonslotpoll_notifs', ['pollid' => $poll2->id]));
+    }
+
+    /**
+     * Test teacher who confirms a slot with notify=false is discovered, exported, and anonymized by all delete methods.
+     */
+    public function test_teacher_confirmed_without_notifications_privacy_lifecycle(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+
+        $gen = $this->getDataGenerator();
+        $course = $gen->create_course();
+        $teacher1 = $gen->create_and_enrol($course, 'editingteacher');
+        $teacher2 = $gen->create_and_enrol($course, 'editingteacher');
+
+        $poll1 = $gen->create_module('praisonslotpoll', ['course' => $course->id, 'name' => 'Silent Confirm 1']);
+        $poll2 = $gen->create_module('praisonslotpoll', ['course' => $course->id, 'name' => 'Silent Confirm 2']);
+        $poll3 = $gen->create_module('praisonslotpoll', ['course' => $course->id, 'name' => 'Silent Confirm 3']);
+
+        $mgr1 = manager::create_from_instance((int) $poll1->id);
+        $mgr2 = manager::create_from_instance((int) $poll2->id);
+        $mgr3 = manager::create_from_instance((int) $poll3->id);
+        $opt1 = array_values($mgr1->get_options())[0];
+        $opt2 = array_values($mgr2->get_options())[0];
+        $opt3 = array_values($mgr3->get_options())[0];
+
+        // Confirm with notify=false so zero notification ledger rows exist.
+        $mgr1->confirm_slot((int) $opt1->id, (int) $teacher1->id, 'Confirmed silently 1', false, false);
+        $mgr2->confirm_slot((int) $opt2->id, (int) $teacher1->id, 'Confirmed silently 2', false, false);
+        $mgr3->confirm_slot((int) $opt3->id, (int) $teacher2->id, 'Confirmed silently 3', false, false);
+
+        $this->assertSame(0, $DB->count_records('praisonslotpoll_notifs'));
+
+        $ctx1 = context_module::instance((int) $poll1->cmid);
+        $ctx2 = context_module::instance((int) $poll2->cmid);
+        $ctx3 = context_module::instance((int) $poll3->cmid);
+
+        // 1. get_contexts_for_userid discovers both contexts for teacher1.
+        $ctxids = provider::get_contexts_for_userid((int) $teacher1->id)->get_contextids();
+        sort($ctxids, SORT_NUMERIC);
+        $expectedctx = [(int) $ctx1->id, (int) $ctx2->id];
+        sort($expectedctx, SORT_NUMERIC);
+        $this->assertEquals($expectedctx, $ctxids);
+
+        // 2. get_users_in_context includes teacher1 in ctx1 even without votes or notifications.
+        $userlist = new userlist($ctx1, 'mod_praisonslotpoll');
+        provider::get_users_in_context($userlist);
+        $this->assertEquals([(int) $teacher1->id], $userlist->get_userids());
+
+        // 3. export_user_data exports confirmations for teacher1.
+        $this->export_context_data_for_user((int) $teacher1->id, $ctx1, 'mod_praisonslotpoll');
+        $writer = writer::with_context($ctx1);
+        $this->assertTrue($writer->has_any_data());
+        $exported = $writer->get_data([]);
+        $this->assertObjectHasProperty('confirmations', $exported);
+        $this->assertCount(1, $exported->confirmations);
+        $this->assertSame((int) $opt1->id, (int) $exported->confirmations[0]->optionid);
+        $this->assertSame('Confirmed silently 1', $exported->confirmations[0]->confirmnote);
+        $this->assertNotEmpty($exported->confirmations[0]->timeconfirmed);
+
+        // 4. delete_data_for_user anonymizes confirmedby=0 ONLY in ctx1.
+        $approved = new approved_contextlist($teacher1, 'mod_praisonslotpoll', [$ctx1->id]);
+        provider::delete_data_for_user($approved);
+        $this->assertSame(0, (int) $DB->get_field('praisonslotpoll', 'confirmedby', ['id' => $poll1->id]));
+        $this->assertSame((int) $teacher1->id, (int) $DB->get_field('praisonslotpoll', 'confirmedby', ['id' => $poll2->id]));
+
+        // 5. delete_data_for_users anonymizes confirmedby=0 ONLY in ctx2.
+        $approvedusers = new approved_userlist($ctx2, 'mod_praisonslotpoll', [(int) $teacher1->id]);
+        provider::delete_data_for_users($approvedusers);
+        $this->assertSame(0, (int) $DB->get_field('praisonslotpoll', 'confirmedby', ['id' => $poll2->id]));
+        $this->assertSame((int) $teacher2->id, (int) $DB->get_field('praisonslotpoll', 'confirmedby', ['id' => $poll3->id]));
+
+        // 6. delete_data_for_all_users_in_context anonymizes confirmedby=0 in ctx3.
+        provider::delete_data_for_all_users_in_context($ctx3);
+        $this->assertSame(0, (int) $DB->get_field('praisonslotpoll', 'confirmedby', ['id' => $poll3->id]));
     }
 }

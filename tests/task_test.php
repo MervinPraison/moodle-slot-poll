@@ -215,4 +215,49 @@ final class task_test extends \advanced_testcase {
         $this->assertSame(0, $count);
         $this->assertSame(0, $DB->count_records('praisonslotpoll_notifs', ['pollid' => $poll->id]));
     }
+
+    /**
+     * Test stale queued notification task with outdated timeconfirmed is skipped after reopen and re-confirm (M1).
+     */
+    public function test_stale_task_skips_reconfirmed_poll_with_outdated_timeconfirmed(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+
+        $gen = $this->getDataGenerator();
+        $course = $gen->create_course();
+        $teacher = $gen->create_and_enrol($course, 'editingteacher');
+        $gen->create_and_enrol($course, 'student');
+
+        $poll = $gen->create_module('praisonslotpoll', ['course' => $course->id]);
+        $manager = manager::create_from_instance((int) $poll->id);
+        $opt1 = array_values($manager->get_options())[0];
+
+        // First confirmation queues stale task for opt1.
+        $manager->confirm_slot((int) $opt1->id, (int) $teacher->id, 'Stale first note', false, true, 0);
+        $tasks = task_manager::get_adhoc_tasks(send_confirmation_notifications::class);
+        $this->assertCount(1, $tasks);
+        /** @var send_confirmation_notifications $staletask */
+        $staletask = reset($tasks);
+        $staledata = $staletask->get_custom_data();
+        $this->assertGreaterThan(0, (int) $staledata->timeconfirmed);
+
+        // Reopen and re-confirm the exact SAME option at a later timeconfirmed timestamp.
+        $manager->reopen_poll((int) $teacher->id);
+        $reconfirmed = $manager->confirm_slot((int) $opt1->id, (int) $teacher->id, 'Fresh second note', false, true, 0);
+
+        // Ensure strict timestamp delta even when both calls happen inside the same second.
+        $newtimeconfirmed = (int) $staledata->timeconfirmed + 15;
+        $DB->set_field('praisonslotpoll', 'timeconfirmed', $newtimeconfirmed, ['id' => $poll->id]);
+        $this->assertSame((int) $opt1->id, (int) $reconfirmed->confirmedoptionid);
+
+        // Executing the stale task must deliver zero messages and insert zero ledger rows.
+        $sink = $this->redirectMessages();
+        $staletask->execute();
+        $count = $sink->count();
+        $sink->close();
+
+        $this->assertSame(0, $count);
+        $this->assertSame(0, $DB->count_records('praisonslotpoll_notifs', ['pollid' => $poll->id]));
+    }
 }

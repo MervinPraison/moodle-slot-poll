@@ -42,7 +42,6 @@
         "rows": [
             {
                 "fullname": "Alex Student",
-                "email": "alex@example.com",
                 "timemodified": "10 Dec 2026, 2:00 PM",
                 "cells": [
                     {
@@ -96,9 +95,9 @@
 
     {{#canaisummary}}
         <section class="mod-praisonslotpoll-panel" aria-labelledby="praisonslotpoll-aisummary-heading">
-            <h3 id="praisonslotpoll-aisummary-heading" class="mod-praisonslotpoll-panel-heading">
+            <h2 id="praisonslotpoll-aisummary-heading" class="h5 mod-praisonslotpoll-panel-heading">
                 {{#str}}aisummaryheading, mod_praisonslotpoll{{/str}}
-            </h3>
+            </h2>
             {{#hasaisummary}}
                 <div class="mod-praisonslotpoll-ai-box mb-3">{{aisummarytext}}</div>
             {{/hasaisummary}}
@@ -114,7 +113,7 @@
     {{/canaisummary}}
 
     {{^hasrows}}
-        <div class="alert alert-info" role="alert">
+        <div class="alert alert-info" role="status">
             {{#str}}noresponsesyet, mod_praisonslotpoll{{/str}}
         </div>
     {{/hasrows}}
@@ -122,6 +121,7 @@
     {{#hasrows}}
         <div class="mod-praisonslotpoll-report-table-wrap">
             <table class="mod-praisonslotpoll-report-table generaltable">
+                <caption class="accesshide">{{#str}}report, mod_praisonslotpoll{{/str}}: {{pollname}}</caption>
                 <thead>
                     <tr>
                         <th scope="col">{{#str}}participant, mod_praisonslotpoll{{/str}}</th>
@@ -147,10 +147,16 @@
                             <th scope="row">{{fullname}}</th>
                             {{#cells}}
                                 {{#voted}}
-                                    <td class="mod-praisonslotpoll-report-vote-yes" aria-label="{{label}}">&#10003;</td>
+                                    <td class="mod-praisonslotpoll-report-vote-yes">
+                                        <span aria-hidden="true">&#10003;</span>
+                                        <span class="accesshide">{{label}}</span>
+                                    </td>
                                 {{/voted}}
                                 {{^voted}}
-                                    <td class="mod-praisonslotpoll-report-vote-no" aria-label="{{label}}">&mdash;</td>
+                                    <td class="mod-praisonslotpoll-report-vote-no">
+                                        <span aria-hidden="true">&mdash;</span>
+                                        <span class="accesshide">{{label}}</span>
+                                    </td>
                                 {{/voted}}
                             {{/cells}}
                             <td>{{timemodified}}</td>
@@ -163,7 +169,9 @@
                         {{#options}}
                             <td class="mod-praisonslotpoll-report-vote-yes">{{votecount}}</td>
                         {{/options}}
-                        <td>{{distinctvoters}}</td>
+                        <td>
+                            <span class="accesshide">{{#str}}totalrespondents, mod_praisonslotpoll{{/str}}: </span>{{distinctvoters}}
+                        </td>
                     </tr>
                 </tfoot>
             </table>
@@ -172,16 +180,16 @@
 
     {{#canexport}}
         <section class="mod-praisonslotpoll-panel" aria-labelledby="praisonslotpoll-export-heading">
-            <h3 id="praisonslotpoll-export-heading" class="mod-praisonslotpoll-panel-heading">
+            <h2 id="praisonslotpoll-export-heading" class="h5 mod-praisonslotpoll-panel-heading">
                 {{#str}}exportresponses, mod_praisonslotpoll{{/str}}
-            </h3>
-            <form method="get" action="{{exporturl}}" class="mod-praisonslotpoll-export-form">
+            </h2>
+            <form method="post" action="{{exporturl}}" class="mod-praisonslotpoll-export-form">
                 <input type="hidden" name="id" value="{{cmid}}">
                 <input type="hidden" name="group" value="{{groupid}}">
                 <input type="hidden" name="sesskey" value="{{sesskey}}">
                 <div class="mod-praisonslotpoll-form-group mb-0">
                     <label for="praisonslotpoll-dataformat">{{#str}}exportformat, mod_praisonslotpoll{{/str}}</label>
-                    <select id="praisonslotpoll-dataformat" name="dataformat" class="form-control">
+                    <select id="praisonslotpoll-dataformat" name="dataformat" class="custom-select form-select">
                         {{#exportformats}}
                             <option value="{{name}}">{{label}}</option>
                         {{/exportformats}}

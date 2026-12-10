@@ -59,6 +59,11 @@ class send_confirmation_notifications extends adhoc_task {
             return;
         }
 
+        if (isset($data->timeconfirmed) && (int) $poll->timeconfirmed !== (int) $data->timeconfirmed) {
+            // Poll was reopened and re-confirmed after this task was queued.
+            return;
+        }
+
         $option = $DB->get_record('praisonslotpoll_options', [
             'id' => $optionid,
             'pollid' => $pollid,
@@ -85,6 +90,18 @@ class send_confirmation_notifications extends adhoc_task {
         );
         if (empty($recipients)) {
             return;
+        }
+
+        // When targeting all participants on a grouping-restricted activity, filter to grouping members.
+        if ($groupid === 0 && !empty($cm->groupingid)) {
+            $groupingmembers = groups_get_grouping_members((int) $cm->groupingid, 'u.id');
+            if (empty($groupingmembers)) {
+                return;
+            }
+            $recipients = array_intersect_key($recipients, $groupingmembers);
+            if (empty($recipients)) {
+                return;
+            }
         }
 
         $sender = null;

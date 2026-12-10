@@ -760,4 +760,202 @@ final class manager_test extends \advanced_testcase {
             $this->assertSame('error:aiunavailable', $ex->errorcode);
         }
     }
+
+    /**
+     * Test deleting the linked calendar event directly from {event} does not crash lifecycle operations (C3).
+     */
+    public function test_missing_calendar_event_resilience(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $fixture = $this->create_poll_fixture();
+        $manager = $fixture['manager'];
+        $opt1 = $fixture['options'][0];
+        $opt2 = $fixture['options'][1];
+        $teacher = $this->getDataGenerator()->create_and_enrol($fixture['course'], 'editingteacher');
+
+        // 1. Confirm, delete {event} row directly, then reopen_poll() must succeed cleanly.
+        $confirmed = $manager->confirm_slot((int) $opt1->id, (int) $teacher->id, 'Note 1', true, false);
+        $this->assertGreaterThan(0, (int) $confirmed->calendareventid);
+        $DB->delete_records('event', ['id' => $confirmed->calendareventid]);
+
+        $manager->reopen_poll((int) $teacher->id);
+        $this->assertFalse($manager->is_confirmed());
+        $this->assertSame(0, (int) $DB->get_field('praisonslotpoll', 'calendareventid', ['id' => $fixture['poll']->id]));
+
+        // 2. Confirm, delete {event} row directly, then re-confirming via confirm_slot() recreates the event cleanly.
+        $confirmed2 = $manager->confirm_slot((int) $opt1->id, (int) $teacher->id, 'Note 2', true, false);
+        $staleeventid = (int) $confirmed2->calendareventid;
+        $DB->delete_records('event', ['id' => $staleeventid]);
+
+        $confirmed3 = $manager->confirm_slot((int) $opt2->id, (int) $teacher->id, 'Note 3', true, false);
+        $this->assertGreaterThan(0, (int) $confirmed3->calendareventid);
+        $this->assertNotSame($staleeventid, (int) $confirmed3->calendareventid);
+        $this->assertTrue($DB->record_exists('event', ['id' => $confirmed3->calendareventid]));
+
+        // 3. Delete {event} row directly, then praisonslotpoll_reset_userdata() must succeed cleanly.
+        $DB->delete_records('event', ['id' => $confirmed3->calendareventid]);
+        $status = praisonslotpoll_reset_userdata((object) [
+            'courseid' => $fixture['course']->id,
+            'reset_praisonslotpoll_votes' => 1,
+        ]);
+        $this->assertCount(1, $status);
+        $this->assertFalse($status[0]['error']);
+
+        // 4. Confirm again, delete {event} row directly, then praisonslotpoll_delete_instance() must succeed cleanly.
+        $freshmgr = manager::create_from_instance((int) $fixture['poll']->id);
+        $confirmed4 = $freshmgr->confirm_slot((int) $opt1->id, (int) $teacher->id, 'Note 4', true, false);
+        $DB->delete_records('event', ['id' => $confirmed4->calendareventid]);
+
+        $this->assertTrue(praisonslotpoll_delete_instance((int) $fixture['poll']->id));
+        $this->assertFalse($DB->record_exists('praisonslotpoll', ['id' => $fixture['poll']->id]));
+    }
+
+    /**
+     * Test sync_options refuses deleting or omitting the currently confirmed slot (H4).
+     */
+    public function test_sync_options_refuses_deleting_or_omitting_confirmed_slot(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $fixture = $this->create_poll_fixture();
+        $manager = $fixture['manager'];
+        $opt1 = $fixture['options'][0];
+        $opt2 = $fixture['options'][1];
+        $teacher = $this->getDataGenerator()->create_and_enrol($fixture['course'], 'editingteacher');
+
+        $manager->confirm_slot((int) $opt1->id, (int) $teacher->id, '', false, false);
+
+        // Explicit delete flag on confirmed slot must throw.
+        try {
+            $manager->sync_options([
+                ['id' => (int) $opt1->id, 'delete' => true],
+                [
+                    'id' => (int) $opt2->id,
+                    'timestart' => (int) $opt2->timestart,
+                    'timeend' => (int) $opt2->timeend,
+                    'label' => 'Kept Slot',
+                ],
+            ]);
+            $this->fail('Expected deleting confirmed slot to throw error:cannotdeleteconfirmedslot.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:cannotdeleteconfirmedslot', $ex->errorcode);
+        }
+
+        // Omitting confirmed slot from submitted list must also throw and roll back.
+        try {
+            $manager->sync_options([
+                [
+                    'id' => (int) $opt2->id,
+                    'timestart' => (int) $opt2->timestart,
+                    'timeend' => (int) $opt2->timeend,
+                    'label' => 'Only Non-Confirmed Slot',
+                ],
+            ]);
+            $this->fail('Expected omitting confirmed slot to throw error:cannotdeleteconfirmedslot.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:cannotdeleteconfirmedslot', $ex->errorcode);
+        }
+
+        $confirmedrecord = $DB->get_record('praisonslotpoll_options', ['id' => $opt1->id], '*', MUST_EXIST);
+        $this->assertSame(0, (int) $confirmedrecord->isarchived);
+    }
+
+    /**
+     * Test scoped vote diff preserves votes on archived slots even when allowretract = 0 (H6).
+     */
+    public function test_scoped_vote_diff_preserves_archived_slot_votes(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $fixture = $this->create_poll_fixture(['allowmultiple' => 1, 'allowretract' => 0]);
+        $manager = $fixture['manager'];
+        $plugingen = $fixture['generator'];
+        $opt1 = $fixture['options'][0];
+        $opt2 = $fixture['options'][1];
+        $opt3 = $plugingen->create_option((int) $fixture['poll']->id, ['label' => 'Slot 3']);
+
+        $student = $this->getDataGenerator()->create_and_enrol($fixture['course'], 'student');
+        $manager->cast_votes((int) $student->id, [(int) $opt1->id, (int) $opt2->id]);
+
+        // Soft-archive opt1 while keeping its vote intact.
+        $DB->set_field('praisonslotpoll_options', 'isarchived', 1, ['id' => $opt1->id]);
+
+        // Adding opt3 while keeping active opt2 must succeed and preserve the archived vote on opt1.
+        $saved = $manager->cast_votes((int) $student->id, [(int) $opt2->id, (int) $opt3->id]);
+        $expected = [(int) $opt2->id, (int) $opt3->id];
+        sort($expected, SORT_NUMERIC);
+        $this->assertSame($expected, $saved);
+
+        $allvotes = $manager->get_user_votes((int) $student->id);
+        $this->assertContains((int) $opt1->id, $allvotes);
+        $this->assertContains((int) $opt2->id, $allvotes);
+        $this->assertContains((int) $opt3->id, $allvotes);
+    }
+
+    /**
+     * Test submitting empty optionids throws error:nooptionselected for first-time voters and single-select mode (M2).
+     */
+    public function test_empty_submission_rejection_rules(): void {
+        $this->resetAfterTest();
+
+        // 1. Multi-select with allowretract=1 still rejects empty submission when user has no existing votes.
+        $multi = $this->create_poll_fixture(['allowmultiple' => 1, 'allowretract' => 1]);
+        $student1 = $this->getDataGenerator()->create_and_enrol($multi['course'], 'student');
+        try {
+            $multi['manager']->cast_votes((int) $student1->id, []);
+            $this->fail('Expected empty submission with no existing votes to throw error:nooptionselected.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:nooptionselected', $ex->errorcode);
+        }
+
+        // 2. Single-select with allowretract=1 rejects empty submission even after the user has voted.
+        $single = $this->create_poll_fixture(['allowmultiple' => 0, 'allowretract' => 1]);
+        $student2 = $this->getDataGenerator()->create_and_enrol($single['course'], 'student');
+        $single['manager']->cast_votes((int) $student2->id, [(int) $single['options'][0]->id]);
+        try {
+            $single['manager']->cast_votes((int) $student2->id, []);
+            $this->fail('Expected empty submission in single-select mode to throw error:nooptionselected.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:nooptionselected', $ex->errorcode);
+        }
+        $this->assertSame([(int) $single['options'][0]->id], $single['manager']->get_user_votes((int) $student2->id));
+    }
+
+    /**
+     * Test soft-deleted users (u.deleted = 1) are excluded from get_vote_counts() and count_distinct_voters() (L2).
+     */
+    public function test_soft_deleted_users_excluded_from_vote_counts(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $gen = $this->getDataGenerator();
+        $course = $gen->create_course(['groupmode' => SEPARATEGROUPS, 'groupmodeforce' => 1]);
+        $groupa = $gen->create_group(['courseid' => $course->id, 'name' => 'Group A']);
+
+        $student1 = $gen->create_and_enrol($course, 'student');
+        $student2 = $gen->create_and_enrol($course, 'student');
+        groups_add_member($groupa->id, $student1->id);
+        groups_add_member($groupa->id, $student2->id);
+
+        $poll = $gen->create_module('praisonslotpoll', ['course' => $course->id], ['groupmode' => SEPARATEGROUPS]);
+        $manager = manager::create_from_instance((int) $poll->id);
+        $opt1 = array_values($manager->get_options())[0];
+
+        $manager->cast_votes((int) $student1->id, [(int) $opt1->id], (int) $groupa->id);
+        $manager->cast_votes((int) $student2->id, [(int) $opt1->id], (int) $groupa->id);
+
+        $this->assertSame(2, $manager->get_vote_counts(0)[(int) $opt1->id] ?? 0);
+        $this->assertSame(2, $manager->count_distinct_voters(0));
+        $this->assertSame(2, $manager->get_vote_counts((int) $groupa->id)[(int) $opt1->id] ?? 0);
+        $this->assertSame(2, $manager->count_distinct_voters((int) $groupa->id));
+
+        // Soft-delete student2 directly in {user}.
+        $DB->set_field('user', 'deleted', 1, ['id' => $student2->id]);
+
+        $this->assertSame(1, $manager->get_vote_counts(0)[(int) $opt1->id] ?? 0);
+        $this->assertSame(1, $manager->count_distinct_voters(0));
+        $this->assertSame(1, $manager->get_vote_counts((int) $groupa->id)[(int) $opt1->id] ?? 0);
+        $this->assertSame(1, $manager->count_distinct_voters((int) $groupa->id));
+    }
 }

@@ -46,6 +46,16 @@ class provider implements
      */
     public static function get_metadata(collection $items): collection {
         $items->add_database_table(
+            'praisonslotpoll',
+            [
+                'confirmedby' => 'privacy:metadata:praisonslotpoll:confirmedby',
+                'confirmnote' => 'privacy:metadata:praisonslotpoll:confirmnote',
+                'timeconfirmed' => 'privacy:metadata:praisonslotpoll:timeconfirmed',
+            ],
+            'privacy:metadata:praisonslotpoll'
+        );
+
+        $items->add_database_table(
             'praisonslotpoll_votes',
             [
                 'pollid' => 'privacy:metadata:praisonslotpoll_votes:pollid',
@@ -64,12 +74,17 @@ class provider implements
                 'pollid' => 'privacy:metadata:praisonslotpoll_notifs:pollid',
                 'optionid' => 'privacy:metadata:praisonslotpoll_notifs:optionid',
                 'userid' => 'privacy:metadata:praisonslotpoll_notifs:userid',
+                'groupid' => 'privacy:metadata:praisonslotpoll_notifs:groupid',
                 'eventtype' => 'privacy:metadata:praisonslotpoll_notifs:eventtype',
+                'confirmseq' => 'privacy:metadata:praisonslotpoll_notifs:confirmseq',
                 'sentby' => 'privacy:metadata:praisonslotpoll_notifs:sentby',
                 'timesent' => 'privacy:metadata:praisonslotpoll_notifs:timesent',
             ],
             'privacy:metadata:praisonslotpoll_notifs'
         );
+
+        $items->add_subsystem_link('core_ai', [], 'privacy:metadata:core_ai');
+        $items->add_subsystem_link('core_calendar', [], 'privacy:metadata:core_calendar');
 
         return $items;
     }
@@ -114,6 +129,14 @@ class provider implements
         ];
         $contextlist->add_from_sql($notifsql, $notifparams);
 
+        $confirmsql = "SELECT c.id
+                         FROM {context} c
+                   INNER JOIN {course_modules} cm ON cm.id = c.instanceid AND c.contextlevel = :contextlevel
+                   INNER JOIN {modules} m ON m.id = cm.module AND m.name = :modname
+                   INNER JOIN {praisonslotpoll} p ON p.id = cm.instance
+                        WHERE p.confirmedby = :userid";
+        $contextlist->add_from_sql($confirmsql, $params);
+
         return $contextlist;
     }
 
@@ -125,7 +148,7 @@ class provider implements
     public static function get_users_in_context(userlist $userlist) {
         $context = $userlist->get_context();
 
-        if (!$context instanceof \context_module) {
+        if (!$context instanceof context_module) {
             return;
         }
 
@@ -157,6 +180,13 @@ class provider implements
                              JOIN {praisonslotpoll_notifs} n ON n.pollid = p.id
                             WHERE cm.id = :cmid AND n.sentby > 0";
         $userlist->add_from_sql('sentby', $notifsendersql, $params);
+
+        $confirmsql = "SELECT p.confirmedby
+                         FROM {course_modules} cm
+                         JOIN {modules} m ON m.id = cm.module AND m.name = :modname
+                         JOIN {praisonslotpoll} p ON p.id = cm.instance
+                        WHERE cm.id = :cmid AND p.confirmedby > 0";
+        $userlist->add_from_sql('confirmedby', $confirmsql, $params);
     }
 
     /**
@@ -181,6 +211,25 @@ class provider implements
         ] + $contextparams;
 
         $bycm = [];
+        self::collect_votes_for_export($bycm, $contextsql, $baseparams);
+        self::collect_notifs_for_export($bycm, $contextsql, $baseparams, (int)$user->id);
+        self::collect_confirmations_for_export($bycm, $contextsql, $baseparams);
+
+        foreach ($bycm as $cmid => $polldata) {
+            $context = context_module::instance($cmid);
+            self::export_poll_data_for_user($polldata, $context, $user);
+        }
+    }
+
+    /**
+     * Collect vote records grouped by course module ID for privacy export.
+     *
+     * @param array $bycm Reference to the export map keyed by cmid.
+     * @param string $contextsql Context IN/equal SQL snippet.
+     * @param array $baseparams Bound query parameters.
+     */
+    private static function collect_votes_for_export(array &$bycm, string $contextsql, array $baseparams): void {
+        global $DB;
 
         $votesql = "SELECT v.id,
                            cm.id AS cmid,
@@ -204,9 +253,7 @@ class provider implements
         $votes = $DB->get_recordset_sql($votesql, $baseparams);
         foreach ($votes as $vote) {
             $cmid = (int)$vote->cmid;
-            if (!isset($bycm[$cmid])) {
-                $bycm[$cmid] = ['votes' => [], 'notifications' => []];
-            }
+            self::ensure_cm_bucket($bycm, $cmid);
             $bycm[$cmid]['votes'][] = (object)[
                 'optionid' => (int)$vote->optionid,
                 'optionlabel' => $vote->optionlabel ?? '',
@@ -218,12 +265,31 @@ class provider implements
             ];
         }
         $votes->close();
+    }
+
+    /**
+     * Collect notification ledger records grouped by course module ID for privacy export.
+     *
+     * @param array $bycm Reference to the export map keyed by cmid.
+     * @param string $contextsql Context IN/equal SQL snippet.
+     * @param array $baseparams Bound query parameters.
+     * @param int $userid The user ID being exported.
+     */
+    private static function collect_notifs_for_export(
+        array &$bycm,
+        string $contextsql,
+        array $baseparams,
+        int $userid
+    ): void {
+        global $DB;
 
         $notifsql = "SELECT n.id,
                             cm.id AS cmid,
                             n.optionid,
                             n.userid,
+                            n.groupid,
                             n.eventtype,
+                            n.confirmseq,
                             n.sentby,
                             n.timesent,
                             o.label AS optionlabel
@@ -237,27 +303,77 @@ class provider implements
                             AND (n.userid = :userid OR n.sentby = :sentby)
                    ORDER BY cm.id, n.id";
 
-        $notifparams = $baseparams + ['sentby' => $user->id];
+        $notifparams = $baseparams + ['sentby' => $userid];
         $notifs = $DB->get_recordset_sql($notifsql, $notifparams);
         foreach ($notifs as $notif) {
             $cmid = (int)$notif->cmid;
-            if (!isset($bycm[$cmid])) {
-                $bycm[$cmid] = ['votes' => [], 'notifications' => []];
-            }
+            self::ensure_cm_bucket($bycm, $cmid);
             $bycm[$cmid]['notifications'][] = (object)[
                 'optionid' => (int)$notif->optionid,
                 'optionlabel' => $notif->optionlabel ?? '',
+                'groupid' => (int)$notif->groupid,
                 'eventtype' => $notif->eventtype,
-                'recipient' => transform::yesno((int)$notif->userid === (int)$user->id),
-                'sender' => transform::yesno((int)$notif->sentby === (int)$user->id),
+                'confirmseq' => (int)$notif->confirmseq,
+                'recipient' => transform::yesno((int)$notif->userid === $userid),
+                'sender' => transform::yesno((int)$notif->sentby === $userid),
                 'timesent' => transform::datetime($notif->timesent),
             ];
         }
         $notifs->close();
+    }
 
-        foreach ($bycm as $cmid => $polldata) {
-            $context = context_module::instance($cmid);
-            self::export_poll_data_for_user($polldata, $context, $user);
+    /**
+     * Collect poll confirmation records authored by the user for privacy export.
+     *
+     * @param array $bycm Reference to the export map keyed by cmid.
+     * @param string $contextsql Context IN/equal SQL snippet.
+     * @param array $baseparams Bound query parameters.
+     */
+    private static function collect_confirmations_for_export(array &$bycm, string $contextsql, array $baseparams): void {
+        global $DB;
+
+        $confirmsql = "SELECT p.id,
+                              cm.id AS cmid,
+                              p.confirmedoptionid,
+                              p.confirmnote,
+                              p.timeconfirmed,
+                              o.label AS optionlabel
+                         FROM {context} c
+                   INNER JOIN {course_modules} cm ON cm.id = c.instanceid AND c.contextlevel = :contextlevel
+                   INNER JOIN {modules} m ON m.id = cm.module AND m.name = :modname
+                   INNER JOIN {praisonslotpoll} p ON p.id = cm.instance
+                    LEFT JOIN {praisonslotpoll_options} o ON o.id = p.confirmedoptionid
+                        WHERE c.id {$contextsql}
+                              AND p.confirmedby = :userid
+                     ORDER BY cm.id, p.id";
+
+        $confirmations = $DB->get_recordset_sql($confirmsql, $baseparams);
+        foreach ($confirmations as $confirm) {
+            $cmid = (int)$confirm->cmid;
+            self::ensure_cm_bucket($bycm, $cmid);
+            $bycm[$cmid]['confirmations'][] = (object)[
+                'optionid' => (int)$confirm->confirmedoptionid,
+                'optionlabel' => $confirm->optionlabel ?? '',
+                'confirmnote' => $confirm->confirmnote ?? '',
+                'timeconfirmed' => !empty($confirm->timeconfirmed) ? transform::datetime($confirm->timeconfirmed) : '',
+            ];
+        }
+        $confirmations->close();
+    }
+
+    /**
+     * Ensure an export bucket exists for the given course module ID.
+     *
+     * @param array $bycm Reference to the export map keyed by cmid.
+     * @param int $cmid Course module ID.
+     */
+    private static function ensure_cm_bucket(array &$bycm, int $cmid): void {
+        if (!isset($bycm[$cmid])) {
+            $bycm[$cmid] = [
+                'votes' => [],
+                'notifications' => [],
+                'confirmations' => [],
+            ];
         }
     }
 
@@ -283,13 +399,14 @@ class provider implements
     public static function delete_data_for_all_users_in_context(\context $context) {
         global $DB;
 
-        if (!$context instanceof \context_module) {
+        if (!$context instanceof context_module) {
             return;
         }
 
         if ($cm = get_coursemodule_from_id('praisonslotpoll', $context->instanceid)) {
             $DB->delete_records('praisonslotpoll_votes', ['pollid' => $cm->instance]);
             $DB->delete_records('praisonslotpoll_notifs', ['pollid' => $cm->instance]);
+            $DB->set_field('praisonslotpoll', 'confirmedby', 0, ['id' => $cm->instance]);
         }
     }
 
@@ -307,7 +424,7 @@ class provider implements
 
         $userid = (int)$contextlist->get_user()->id;
         foreach ($contextlist->get_contexts() as $context) {
-            if (!$context instanceof \context_module) {
+            if (!$context instanceof context_module) {
                 continue;
             }
             $cm = get_coursemodule_from_id('praisonslotpoll', $context->instanceid);
@@ -327,6 +444,10 @@ class provider implements
                 'pollid' => $cm->instance,
                 'sentby' => $userid,
             ]);
+            $DB->set_field('praisonslotpoll', 'confirmedby', 0, [
+                'id' => $cm->instance,
+                'confirmedby' => $userid,
+            ]);
         }
     }
 
@@ -340,7 +461,7 @@ class provider implements
 
         $context = $userlist->get_context();
 
-        if (!$context instanceof \context_module) {
+        if (!$context instanceof context_module) {
             return;
         }
 
@@ -360,5 +481,6 @@ class provider implements
         $DB->delete_records_select('praisonslotpoll_votes', "pollid = :pollid AND userid {$usersql}", $params);
         $DB->delete_records_select('praisonslotpoll_notifs', "pollid = :pollid AND userid {$usersql}", $params);
         $DB->set_field_select('praisonslotpoll_notifs', 'sentby', 0, "pollid = :pollid AND sentby {$usersql}", $params);
+        $DB->set_field_select('praisonslotpoll', 'confirmedby', 0, "id = :pollid AND confirmedby {$usersql}", $params);
     }
 }

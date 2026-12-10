@@ -92,16 +92,19 @@ function praisonslotpoll_extract_slots_from_form(stdClass $data): array {
             $delete = true;
         }
 
-        $slots[] = [
+        $slot = [
             'id' => $optionid,
             'timestart' => isset($data->timestart[$i]) ? (int) $data->timestart[$i] : 0,
             'timeend' => isset($data->timeend[$i]) ? (int) $data->timeend[$i] : 0,
             'label' => isset($data->optionlabel[$i]) ? trim((string) $data->optionlabel[$i]) : '',
             'location' => isset($data->optionlocation[$i]) ? trim((string) $data->optionlocation[$i]) : '',
             'maxvotes' => isset($data->optionmaxvotes[$i]) ? max(0, (int) $data->optionmaxvotes[$i]) : 0,
-            'groupid' => isset($data->optiongroupid[$i]) ? max(0, (int) $data->optiongroupid[$i]) : 0,
             'delete' => $delete,
         ];
+        if (isset($data->optiongroupid[$i])) {
+            $slot['groupid'] = max(0, (int) $data->optiongroupid[$i]);
+        }
+        $slots[] = $slot;
     }
 
     return $slots;
@@ -216,13 +219,27 @@ function praisonslotpoll_update_instance(stdClass $data, ?mod_praisonslotpoll_mo
     $existing->completionvote = !empty($data->completionvote) ? 1 : 0;
     $existing->timemodified = time();
 
-    $DB->update_record('praisonslotpoll', $existing);
+    $transaction = $DB->start_delegated_transaction();
 
-    $slots = praisonslotpoll_extract_slots_from_form($data);
-    $hasformslots = isset($data->option_repeats) || isset($data->slots) || isset($data->timestart);
-    if ($hasformslots) {
-        $pollmanager = \mod_praisonslotpoll\manager::create_from_instance($id);
-        $pollmanager->sync_options($slots);
+    try {
+        $DB->update_record('praisonslotpoll', $existing);
+
+        $slots = praisonslotpoll_extract_slots_from_form($data);
+        $hasformslots = isset($data->option_repeats) || isset($data->slots) || isset($data->timestart);
+        $needsrefresh = !empty($existing->confirmedoptionid) && !empty($existing->calendareventid);
+        if ($hasformslots || $needsrefresh) {
+            $pollmanager = \mod_praisonslotpoll\manager::create_from_instance($id);
+            if ($hasformslots) {
+                $pollmanager->sync_options($slots);
+            }
+            if ($pollmanager->is_confirmed() && !empty($pollmanager->get_instance()->calendareventid)) {
+                $pollmanager->refresh_confirmed_calendar_event();
+            }
+        }
+
+        $transaction->allow_commit();
+    } catch (\Throwable $e) {
+        $transaction->rollback($e);
     }
 
     if (!empty($data->coursemodule)) {
@@ -257,15 +274,22 @@ function praisonslotpoll_delete_instance(int $id): bool {
     $transaction = $DB->start_delegated_transaction();
 
     if (!empty($poll->calendareventid)) {
-        $event = \calendar_event::load((int) $poll->calendareventid);
-        if ($event) {
-            $event->delete();
+        $eventrec = $DB->get_record('event', [
+            'id' => (int) $poll->calendareventid,
+            'modulename' => 'praisonslotpoll',
+            'instance' => $poll->id,
+        ]);
+        if ($eventrec) {
+            $event = \calendar_event::load($eventrec);
+            if ($event) {
+                $event->delete();
+            }
         }
     }
 
-    $events = $DB->get_records('event', ['modulename' => 'praisonslotpoll', 'instance' => $id], '', 'id');
+    $events = $DB->get_records('event', ['modulename' => 'praisonslotpoll', 'instance' => $poll->id]);
     foreach ($events as $eventrecord) {
-        $event = \calendar_event::load((int) $eventrecord->id);
+        $event = \calendar_event::load($eventrecord);
         if ($event) {
             $event->delete();
         }
@@ -374,17 +398,24 @@ function praisonslotpoll_reset_userdata(stdClass $data): array {
         $now = time();
         foreach ($polls as $poll) {
             if (!empty($poll->calendareventid)) {
-                $event = \calendar_event::load((int) $poll->calendareventid);
-                if ($event) {
-                    $event->delete();
+                $eventrec = $DB->get_record('event', [
+                    'id' => (int) $poll->calendareventid,
+                    'modulename' => 'praisonslotpoll',
+                    'instance' => $poll->id,
+                ]);
+                if ($eventrec) {
+                    $event = \calendar_event::load($eventrec);
+                    if ($event) {
+                        $event->delete();
+                    }
                 }
             }
             $events = $DB->get_records('event', [
                 'modulename' => 'praisonslotpoll',
                 'instance' => $poll->id,
-            ], '', 'id');
+            ]);
             foreach ($events as $eventrecord) {
-                $event = \calendar_event::load((int) $eventrecord->id);
+                $event = \calendar_event::load($eventrecord);
                 if ($event) {
                     $event->delete();
                 }
@@ -418,28 +449,45 @@ function praisonslotpoll_reset_userdata(stdClass $data): array {
  * @param int $userid User ID (0 for current user).
  * @return bool
  */
-function praisonslotpoll_core_calendar_is_event_visible(calendar_event $event, int $userid = 0): bool {
+function mod_praisonslotpoll_core_calendar_is_event_visible(calendar_event $event, int $userid = 0): bool {
     global $USER;
 
     if (!$userid) {
         $userid = (int) $USER->id;
     }
 
-    $modinfo = get_fast_modinfo($event->courseid, $userid);
-    $cm = $modinfo->instances['praisonslotpoll'][$event->instance] ?? null;
+    if (empty($event->courseid) || empty($event->instance)) {
+        return false;
+    }
+
+    try {
+        $modinfo = get_fast_modinfo((int) $event->courseid, $userid);
+        $cm = $modinfo->instances['praisonslotpoll'][$event->instance] ?? null;
+    } catch (\Throwable $e) {
+        return false;
+    }
+
     if (!$cm || !$cm->uservisible) {
         return false;
     }
 
+    $context = \core\context\module::instance((int) $cm->id);
+    if (!has_capability('mod/praisonslotpoll:view', $context, $userid)) {
+        return false;
+    }
+
+    $canaccessall = has_capability('moodle/site:accessallgroups', $context, $userid);
     if (!empty($event->groupid)) {
-        $context = \core\context\module::instance((int) $cm->id);
-        $groupmode = (int) groups_get_activity_groupmode($cm);
-        if (
-            $groupmode === SEPARATEGROUPS
-            && !has_capability('moodle/site:accessallgroups', $context, $userid)
-            && !groups_is_member((int) $event->groupid, $userid)
-        ) {
+        if (!$canaccessall && !groups_is_member((int) $event->groupid, $userid)) {
             return false;
+        }
+    } else {
+        $groupmode = (int) groups_get_activity_groupmode($cm);
+        if ($groupmode === SEPARATEGROUPS && !$canaccessall) {
+            $usergroups = groups_get_all_groups((int) $event->courseid, $userid, $cm->groupingid);
+            if (empty($usergroups)) {
+                return false;
+            }
         }
     }
 
@@ -454,29 +502,53 @@ function praisonslotpoll_core_calendar_is_event_visible(calendar_event $event, i
  * @param int $userid User ID (0 for current user).
  * @return \core_calendar\local\event\entities\action_interface|null
  */
-function praisonslotpoll_core_calendar_provide_event_action(
+function mod_praisonslotpoll_core_calendar_provide_event_action(
     calendar_event $event,
     \core_calendar\action_factory $factory,
     int $userid = 0
 ) {
-    global $USER;
+    global $CFG, $USER;
 
     if (!$userid) {
         $userid = (int) $USER->id;
     }
 
-    if (!praisonslotpoll_core_calendar_is_event_visible($event, $userid)) {
+    if (!mod_praisonslotpoll_core_calendar_is_event_visible($event, $userid)) {
         return null;
     }
 
-    $cm = get_fast_modinfo($event->courseid, $userid)->instances['praisonslotpoll'][$event->instance] ?? null;
+    try {
+        $modinfo = get_fast_modinfo((int) $event->courseid, $userid);
+        $cm = $modinfo->instances['praisonslotpoll'][$event->instance] ?? null;
+    } catch (\Throwable $e) {
+        return null;
+    }
+
     if (!$cm) {
         return null;
     }
 
+    $completionexpectedtype = defined('\core_completion\api::COMPLETION_EVENT_TYPE_DATE_COMPLETION_EXPECTED')
+        ? \core_completion\api::COMPLETION_EVENT_TYPE_DATE_COMPLETION_EXPECTED
+        : 'expectcompletionon';
+
+    if ($event->eventtype === $completionexpectedtype) {
+        require_once($CFG->libdir . '/completionlib.php');
+        $completion = new \completion_info($modinfo->get_course());
+        $completiondata = $completion->get_data($cm, false, $userid);
+        if ((int) $completiondata->completionstate !== COMPLETION_INCOMPLETE) {
+            return null;
+        }
+    }
+
+    $urlparams = ['id' => (int) $cm->id];
+    if (!empty($event->groupid) && (int) $event->groupid > 0) {
+        $urlparams['group'] = (int) $event->groupid;
+    }
+
     return $factory->create_instance(
         get_string('viewpoll', 'mod_praisonslotpoll'),
-        new \core\url('/mod/praisonslotpoll/view.php', ['id' => $cm->id]),
+        new \core\url('/mod/praisonslotpoll/view.php', $urlparams),
         1,
         true
     );

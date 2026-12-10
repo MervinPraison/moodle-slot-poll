@@ -155,6 +155,13 @@ final class backup_restore_test extends \advanced_testcase {
             'location' => 'Room C',
             'sortorder' => 2,
         ]);
+        $plugingen->create_option((int) $poll->id, [
+            'timestart' => $base + (3 * DAYSECS),
+            'timeend' => $base + (3 * DAYSECS) + HOURSECS,
+            'label' => 'Option Archived',
+            'isarchived' => 1,
+            'sortorder' => 3,
+        ]);
 
         $manager = manager::create_from_instance((int) $poll->id);
         $manager->cast_votes((int) $student1->id, [(int) $opt1->id, (int) $opt2->id]);
@@ -175,19 +182,21 @@ final class backup_restore_test extends \advanced_testcase {
         $this->assertSame((int) $teacher->id, (int) $restoredpoll->confirmedby);
         $this->assertSame(1, (int) $restoredpoll->completionvote);
 
-        // Verify all 3 options were restored with fresh IDs and preserved metadata.
+        // Verify all 4 options (3 active + 1 archived) were restored with fresh IDs and preserved metadata.
         $restoredoptions = array_values($DB->get_records(
             'praisonslotpoll_options',
             ['pollid' => $restoredpoll->id],
             'sortorder ASC, id ASC'
         ));
-        $this->assertCount(3, $restoredoptions);
+        $this->assertCount(4, $restoredoptions);
         $this->assertSame('Option Morning', $restoredoptions[0]->label);
         $this->assertSame('Room A', $restoredoptions[0]->location);
         $this->assertSame(4, (int) $restoredoptions[0]->maxvotes);
         $this->assertSame('Option Winner', $restoredoptions[1]->label);
         $this->assertSame('Auditorium', $restoredoptions[1]->location);
         $this->assertSame('Option Evening', $restoredoptions[2]->label);
+        $this->assertSame('Option Archived', $restoredoptions[3]->label);
+        $this->assertSame(1, (int) $restoredoptions[3]->isarchived);
 
         $restoredwinner = $restoredoptions[1];
         $this->assertNotEquals((int) $opt2->id, (int) $restoredwinner->id);
@@ -211,10 +220,112 @@ final class backup_restore_test extends \advanced_testcase {
         $this->assertSame($expected1, $s1votes);
         $this->assertSame($expected2, $s2votes);
 
-        // Also verify backup & restore without userinfo preserves options but excludes votes.
+        // Verify backup & restore without userinfo clears confirmation state, skips archived options, and excludes votes.
         $nousercourseid = $this->backup_and_restore_course($course, false);
         $nouserpoll = $DB->get_record('praisonslotpoll', ['course' => $nousercourseid], '*', MUST_EXIST);
-        $this->assertSame(3, $DB->count_records('praisonslotpoll_options', ['pollid' => $nouserpoll->id]));
+        $this->assertSame(0, (int) $nouserpoll->confirmedoptionid);
+        $this->assertSame(0, (int) $nouserpoll->confirmedby);
+        $this->assertSame(0, (int) $nouserpoll->timeconfirmed);
+        $this->assertNull($nouserpoll->confirmnote);
+        $this->assertSame(0, (int) $nouserpoll->calendareventid);
+
+        $nouseroptions = array_values($DB->get_records(
+            'praisonslotpoll_options',
+            ['pollid' => $nouserpoll->id],
+            'sortorder ASC, id ASC'
+        ));
+        $this->assertCount(3, $nouseroptions);
+        foreach ($nouseroptions as $opt) {
+            $this->assertSame(0, (int) $opt->isarchived);
+            $this->assertNotSame('Option Archived', $opt->label);
+        }
         $this->assertSame(0, $DB->count_records('praisonslotpoll_votes', ['pollid' => $nouserpoll->id]));
+    }
+
+    /**
+     * Test restoring a SEPARATEGROUPS poll remaps group-scoped option and vote group IDs cleanly.
+     */
+    public function test_backup_restore_remaps_separate_groups_options(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+        $this->setAdminUser();
+
+        $gen = $this->getDataGenerator();
+        /** @var \mod_praisonslotpoll_generator $plugingen */
+        $plugingen = $gen->get_plugin_generator('mod_praisonslotpoll');
+
+        $course = $gen->create_course(['groupmode' => SEPARATEGROUPS, 'groupmodeforce' => 1]);
+        $groupa = $gen->create_group(['courseid' => $course->id, 'name' => 'Group Alpha']);
+        $groupb = $gen->create_group(['courseid' => $course->id, 'name' => 'Group Beta']);
+
+        $studenta = $gen->create_and_enrol($course, 'student');
+        $studentb = $gen->create_and_enrol($course, 'student');
+        groups_add_member($groupa->id, $studenta->id);
+        groups_add_member($groupb->id, $studentb->id);
+
+        $poll = $gen->create_module(
+            'praisonslotpoll',
+            ['course' => $course->id, 'name' => 'Grouped Poll', 'slots' => []],
+            ['groupmode' => SEPARATEGROUPS]
+        );
+        $optshared = $plugingen->create_option((int) $poll->id, [
+            'label' => 'Shared Slot',
+            'groupid' => 0,
+            'sortorder' => 0,
+        ]);
+        $opta = $plugingen->create_option((int) $poll->id, [
+            'label' => 'Alpha Only Slot',
+            'groupid' => (int) $groupa->id,
+            'sortorder' => 1,
+        ]);
+        $optb = $plugingen->create_option((int) $poll->id, [
+            'label' => 'Beta Only Slot',
+            'groupid' => (int) $groupb->id,
+            'sortorder' => 2,
+        ]);
+
+        $manager = manager::create_from_instance((int) $poll->id);
+        $manager->cast_votes((int) $studenta->id, [(int) $optshared->id, (int) $opta->id], (int) $groupa->id);
+        $manager->cast_votes((int) $studentb->id, [(int) $optb->id], (int) $groupb->id);
+
+        $newcourseid = $this->backup_and_restore_course($course, true);
+
+        $restoredgroups = groups_get_all_groups($newcourseid);
+        $groupsbyname = [];
+        foreach ($restoredgroups as $grp) {
+            $groupsbyname[$grp->name] = (int) $grp->id;
+        }
+        $this->assertArrayHasKey('Group Alpha', $groupsbyname);
+        $this->assertArrayHasKey('Group Beta', $groupsbyname);
+        $newgroupaid = $groupsbyname['Group Alpha'];
+        $newgroupbid = $groupsbyname['Group Beta'];
+        $this->assertNotEquals((int) $groupa->id, $newgroupaid);
+        $this->assertNotEquals((int) $groupb->id, $newgroupbid);
+
+        $restoredpoll = $DB->get_record('praisonslotpoll', ['course' => $newcourseid], '*', MUST_EXIST);
+        $restoredoptions = array_values($DB->get_records(
+            'praisonslotpoll_options',
+            ['pollid' => $restoredpoll->id],
+            'sortorder ASC, id ASC'
+        ));
+        $this->assertCount(3, $restoredoptions);
+        $this->assertSame(0, (int) $restoredoptions[0]->groupid);
+        $this->assertSame($newgroupaid, (int) $restoredoptions[1]->groupid);
+        $this->assertSame($newgroupbid, (int) $restoredoptions[2]->groupid);
+
+        $votea = $DB->get_record('praisonslotpoll_votes', [
+            'pollid' => $restoredpoll->id,
+            'optionid' => $restoredoptions[1]->id,
+            'userid' => $studenta->id,
+        ], '*', MUST_EXIST);
+        $this->assertSame($newgroupaid, (int) $votea->groupid);
+
+        $voteb = $DB->get_record('praisonslotpoll_votes', [
+            'pollid' => $restoredpoll->id,
+            'optionid' => $restoredoptions[2]->id,
+            'userid' => $studentb->id,
+        ], '*', MUST_EXIST);
+        $this->assertSame($newgroupbid, (int) $voteb->groupid);
     }
 }

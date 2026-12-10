@@ -34,8 +34,6 @@ class dates extends activity_dates {
      * @return array
      */
     protected function get_dates(): array {
-        global $DB;
-
         $closeat = (int) ($this->cm->customdata['closeat'] ?? 0);
         $confirmedoptionid = (int) ($this->cm->customdata['confirmedoptionid'] ?? 0);
         $now = time();
@@ -51,17 +49,16 @@ class dates extends activity_dates {
         }
 
         if ($confirmedoptionid > 0) {
-            $timestart = (int) $DB->get_field(
-                'praisonslotpoll_options',
-                'timestart',
-                ['id' => $confirmedoptionid, 'pollid' => $this->cm->instance]
-            );
-            if ($timestart > 0) {
-                $dates[] = [
-                    'dataid' => 'confirmedslot',
-                    'label' => get_string('activitydate:confirmedslot', 'mod_praisonslotpoll'),
-                    'timestamp' => $timestart,
-                ];
+            $manager = manager::create_from_coursemodule($this->cm);
+            if ($manager->can_user_see_confirmed_slot((int) $this->userid)) {
+                $option = $manager->get_option($confirmedoptionid);
+                if ($option !== null && (int) $option->timestart > 0) {
+                    $dates[] = [
+                        'dataid' => 'confirmedslot',
+                        'label' => get_string('activitydate:confirmedslot', 'mod_praisonslotpoll'),
+                        'timestamp' => (int) $option->timestart,
+                    ];
+                }
             }
         }
 

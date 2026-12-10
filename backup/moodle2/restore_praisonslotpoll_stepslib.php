@@ -67,23 +67,33 @@ class restore_praisonslotpoll_activity_structure_step extends restore_activity_s
 
         $data = (object)$data;
         $data->course = $this->get_courseid();
+        $userinfo = (bool)$this->get_setting_value('userinfo');
 
         if (!empty($data->closeat)) {
             $data->closeat = $this->apply_date_offset($data->closeat);
         }
-        if (!empty($data->timeconfirmed)) {
-            $data->timeconfirmed = $this->apply_date_offset($data->timeconfirmed);
-        }
 
-        $this->oldconfirmedoptionid = !empty($data->confirmedoptionid) ? (int)$data->confirmedoptionid : 0;
-        $data->confirmedoptionid = 0;
         $data->calendareventid = 0;
 
-        if (!empty($data->confirmedby)) {
-            $mappeduser = $this->get_mappingid('user', $data->confirmedby);
-            $data->confirmedby = $mappeduser ? (int)$mappeduser : 0;
-        } else {
+        if (!$userinfo) {
+            $this->oldconfirmedoptionid = 0;
+            $data->confirmedoptionid = 0;
             $data->confirmedby = 0;
+            $data->timeconfirmed = 0;
+            $data->confirmnote = null;
+        } else {
+            if (!empty($data->timeconfirmed)) {
+                $data->timeconfirmed = $this->apply_date_offset($data->timeconfirmed);
+            }
+            $this->oldconfirmedoptionid = !empty($data->confirmedoptionid) ? (int)$data->confirmedoptionid : 0;
+            $data->confirmedoptionid = 0;
+
+            if (!empty($data->confirmedby)) {
+                $mappeduser = $this->get_mappingid('user', $data->confirmedby);
+                $data->confirmedby = $mappeduser ? (int)$mappeduser : 0;
+            } else {
+                $data->confirmedby = 0;
+            }
         }
 
         $newitemid = $DB->insert_record('praisonslotpoll', $data);
@@ -100,6 +110,11 @@ class restore_praisonslotpoll_activity_structure_step extends restore_activity_s
         global $DB;
 
         $data = (object)$data;
+        $userinfo = (bool)$this->get_setting_value('userinfo');
+        if (!$userinfo && !empty($data->isarchived)) {
+            return;
+        }
+
         $oldid = $data->id;
 
         $data->pollid = $this->get_new_parentid('praisonslotpoll');

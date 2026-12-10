@@ -81,13 +81,22 @@ class ai_helper {
      * @param manager $pollmanager The poll manager instance.
      * @param int $optionid The target slot option ID.
      * @param int $userid The requesting teacher's user ID.
+     * @param int $groupid Optional group ID scope (0 for all participants).
      * @return string Plain-text draft confirmation note.
-     * @throws moodle_exception If AI is unavailable, option is invalid, or generation fails.
+     * @throws moodle_exception If the poll is confirmed, group/option is invalid, AI is unavailable, or generation fails.
      */
-    public static function draft_confirmation_note(manager $pollmanager, int $optionid, int $userid): string {
-        $context = $pollmanager->get_context();
-        if (!self::is_available($context, $userid)) {
-            throw new moodle_exception('error:aiunavailable', 'mod_praisonslotpoll');
+    public static function draft_confirmation_note(
+        manager $pollmanager,
+        int $optionid,
+        int $userid,
+        int $groupid = 0
+    ): string {
+        if ($pollmanager->is_confirmed()) {
+            throw new moodle_exception('error:pollconfirmed', 'mod_praisonslotpoll');
+        }
+
+        if ($groupid < 0 || !$pollmanager->is_user_allowed_in_group($userid, $groupid)) {
+            throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
         }
 
         $option = $pollmanager->get_option($optionid);
@@ -95,12 +104,28 @@ class ai_helper {
             throw new moodle_exception('error:invalidoption', 'mod_praisonslotpoll');
         }
 
+        $optiongroupid = (int) $option->groupid;
+        if ($optiongroupid > 0) {
+            if (
+                !$pollmanager->is_user_allowed_in_group($userid, $optiongroupid)
+                || ($groupid !== 0 && $groupid !== $optiongroupid)
+            ) {
+                throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+            }
+            $groupid = $optiongroupid;
+        }
+
+        $context = $pollmanager->get_context();
+        if (!self::is_available($context, $userid)) {
+            throw new moodle_exception('error:aiunavailable', 'mod_praisonslotpoll');
+        }
+
         $instance = $pollmanager->get_instance();
         $polltitle = trim(strip_tags(format_string($instance->name, true, ['context' => $context])));
         $slotlabel = manager::format_option_label($option);
-        $counts = $pollmanager->get_vote_counts(0);
+        $counts = $pollmanager->get_vote_counts($groupid);
         $slotvotes = (int) ($counts[$optionid] ?? 0);
-        $totalvoters = $pollmanager->count_distinct_voters(0);
+        $totalvoters = $pollmanager->count_distinct_voters($groupid);
 
         $locationline = '';
         if (!empty($option->location)) {
@@ -131,6 +156,10 @@ class ai_helper {
      * @throws moodle_exception If AI is unavailable or generation fails.
      */
     public static function summarize_availability(manager $pollmanager, int $userid, int $groupid = 0): string {
+        if ($groupid < 0 || !$pollmanager->is_user_allowed_in_group($userid, $groupid)) {
+            throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+        }
+
         $context = $pollmanager->get_context();
         if (!self::is_available($context, $userid)) {
             throw new moodle_exception('error:aiunavailable', 'mod_praisonslotpoll');

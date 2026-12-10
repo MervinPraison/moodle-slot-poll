@@ -116,6 +116,7 @@ class mod_praisonslotpoll_mod_form extends moodleform_mod {
 
         $repeatarray = [];
         $repeatarray[] = $mform->createElement('hidden', 'optionid', 0);
+        $repeatarray[] = $mform->createElement('hidden', 'optiongroupid', 0);
         $repeatarray[] = $mform->createElement(
             'advcheckbox',
             'optionenabled',
@@ -173,6 +174,9 @@ class mod_praisonslotpoll_mod_form extends moodleform_mod {
         $repeateloptions = [];
         $repeateloptions['optionid']['type'] = PARAM_INT;
         $repeateloptions['optionid']['default'] = 0;
+
+        $repeateloptions['optiongroupid']['type'] = PARAM_INT;
+        $repeateloptions['optiongroupid']['default'] = 0;
 
         $repeateloptions['optionenabled']['default'] = 0;
 
@@ -233,7 +237,11 @@ class mod_praisonslotpoll_mod_form extends moodleform_mod {
 
         $confirmedid = (int) $DB->get_field('praisonslotpoll', 'confirmedoptionid', ['id' => $pollid]);
         $votecounts = $DB->get_records_sql_menu(
-            'SELECT optionid, COUNT(id) AS cnt FROM {praisonslotpoll_votes} WHERE pollid = :pollid GROUP BY optionid',
+            'SELECT v.optionid, COUNT(DISTINCT v.userid) AS cnt
+               FROM {praisonslotpoll_votes} v
+               JOIN {user} u ON u.id = v.userid AND u.deleted = 0
+              WHERE v.pollid = :pollid
+           GROUP BY v.optionid',
             ['pollid' => $pollid]
         );
 
@@ -246,6 +254,14 @@ class mod_praisonslotpoll_mod_form extends moodleform_mod {
                 }
                 if ($mform->elementExists("timeend[{$index}]")) {
                     $mform->freeze("timeend[{$index}]");
+                }
+            }
+            if ($optid > 0 && $optid === $confirmedid) {
+                if ($mform->elementExists("optionenabled[{$index}]")) {
+                    $mform->freeze("optionenabled[{$index}]");
+                }
+                if ($mform->elementExists("optiondelete[{$index}]")) {
+                    $mform->freeze("optiondelete[{$index}]");
                 }
             }
             $index++;
@@ -277,6 +293,9 @@ class mod_praisonslotpoll_mod_form extends moodleform_mod {
                 if (!isset($defaultvalues["optionmaxvotes[{$i}]"])) {
                     $defaultvalues["optionmaxvotes[{$i}]"] = 0;
                 }
+                if (!isset($defaultvalues["optiongroupid[{$i}]"])) {
+                    $defaultvalues["optiongroupid[{$i}]"] = 0;
+                }
             }
             return;
         }
@@ -290,6 +309,7 @@ class mod_praisonslotpoll_mod_form extends moodleform_mod {
         $index = 0;
         foreach ($options as $option) {
             $defaultvalues["optionid[{$index}]"] = (int) $option->id;
+            $defaultvalues["optiongroupid[{$index}]"] = (int) $option->groupid;
             $defaultvalues["optionenabled[{$index}]"] = 1;
             $defaultvalues["timestart[{$index}]"] = (int) $option->timestart;
             $defaultvalues["timeend[{$index}]"] = (int) $option->timeend;
@@ -326,33 +346,91 @@ class mod_praisonslotpoll_mod_form extends moodleform_mod {
      * @return array Validation errors keyed by element name.
      */
     public function validation($data, $files): array {
+        global $DB;
+
         $errors = parent::validation($data, $files);
 
-        if (isset($data['maxvotesperoption']) && (int) $data['maxvotesperoption'] < 0) {
+        $globalmax = isset($data['maxvotesperoption']) ? (int) $data['maxvotesperoption'] : 0;
+        if ($globalmax < 0) {
             $errors['maxvotesperoption'] = get_string('error:negativemaxvotes', 'mod_praisonslotpoll');
+        }
+
+        $confirmedid = 0;
+        $votecounts = [];
+        if (!empty($this->_instance)) {
+            $pollid = (int) $this->_instance;
+            $confirmedid = (int) $DB->get_field('praisonslotpoll', 'confirmedoptionid', ['id' => $pollid]);
+            $votecounts = $DB->get_records_sql_menu(
+                'SELECT v.optionid, COUNT(DISTINCT v.userid) AS cnt
+                   FROM {praisonslotpoll_votes} v
+                   JOIN {user} u ON u.id = v.userid AND u.deleted = 0
+                  WHERE v.pollid = :pollid
+               GROUP BY v.optionid',
+                ['pollid' => $pollid]
+            );
         }
 
         $repeatcount = (int) ($data['option_repeats'] ?? 0);
         $activecount = 0;
+        $confirmedactive = false;
 
         for ($i = 0; $i < $repeatcount; $i++) {
+            $optid = isset($data['optionid'][$i]) ? (int) $data['optionid'][$i] : 0;
             $enabled = !empty($data['optionenabled'][$i]);
             $deleted = !empty($data['optiondelete'][$i]);
+
+            if ($confirmedid > 0 && $optid === $confirmedid && (!$enabled || $deleted)) {
+                $errfield = $deleted ? "optiondelete[{$i}]" : "optionenabled[{$i}]";
+                $errors[$errfield] = get_string('error:cannotdeleteconfirmedslot', 'mod_praisonslotpoll');
+                continue;
+            }
+
             if (!$enabled || $deleted) {
                 continue;
             }
 
             $activecount++;
+            if ($confirmedid > 0 && $optid === $confirmedid) {
+                $confirmedactive = true;
+            }
 
             $timestart = isset($data['timestart'][$i]) ? (int) $data['timestart'][$i] : 0;
             $timeend = isset($data['timeend'][$i]) ? (int) $data['timeend'][$i] : 0;
-            if ($timeend <= $timestart) {
-                $errors["timeend[{$i}]"] = get_string('error:endbeforestart', 'mod_praisonslotpoll');
+            if ($timestart <= 0) {
+                $errors["timestart[{$i}]"] = get_string('error:invalidtimestart', 'mod_praisonslotpoll');
+            } else if ($timeend <= $timestart) {
+                $errors["timeend[{$i}]"] = get_string('error:timeendbeforestart', 'mod_praisonslotpoll');
             }
 
-            if (isset($data['optionmaxvotes'][$i]) && (int) $data['optionmaxvotes'][$i] < 0) {
-                $errors["optionmaxvotes[{$i}]"] = get_string('error:negativemaxvotes', 'mod_praisonslotpoll');
+            $label = isset($data['optionlabel'][$i]) ? trim((string) $data['optionlabel'][$i]) : '';
+            if (\core_text::strlen($label) > 255) {
+                $errors["optionlabel[{$i}]"] = get_string('error:fieldtoolong', 'mod_praisonslotpoll', 255);
             }
+
+            $location = isset($data['optionlocation'][$i]) ? trim((string) $data['optionlocation'][$i]) : '';
+            if (\core_text::strlen($location) > 255) {
+                $errors["optionlocation[{$i}]"] = get_string('error:fieldtoolong', 'mod_praisonslotpoll', 255);
+            }
+
+            $slotmax = isset($data['optionmaxvotes'][$i]) ? (int) $data['optionmaxvotes'][$i] : 0;
+            if ($slotmax < 0) {
+                $errors["optionmaxvotes[{$i}]"] = get_string('error:negativemaxvotes', 'mod_praisonslotpoll');
+            } else if ($optid > 0 && !empty($votecounts[$optid])) {
+                $existingcount = (int) $votecounts[$optid];
+                $effectivemax = $slotmax > 0 ? $slotmax : max(0, $globalmax);
+                if ($effectivemax > 0 && $effectivemax < $existingcount) {
+                    $targetfield = $slotmax > 0 ? "optionmaxvotes[{$i}]" : 'maxvotesperoption';
+                    $errors[$targetfield] = get_string(
+                        'error:maxvotesbelowcurrent',
+                        'mod_praisonslotpoll',
+                        $existingcount
+                    );
+                }
+            }
+        }
+
+        if ($confirmedid > 0 && !$confirmedactive && empty($errors)) {
+            $errors['optionenabled[0]'] = get_string('error:cannotdeleteconfirmedslot', 'mod_praisonslotpoll');
         }
 
         if ($activecount < 1) {

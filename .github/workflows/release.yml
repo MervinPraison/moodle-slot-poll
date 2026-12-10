@@ -21,9 +21,10 @@ jobs:
 
     steps:
       - name: Checkout tag
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup PHP 8.3
         uses: shivammathur/setup-php@v2
@@ -107,22 +108,35 @@ jobs:
           git archive --format=zip --prefix="${PLUGIN_NAME}/" HEAD -o "${ZIP_NAME}"
 
           python3 - "${ZIP_NAME}" "${PLUGIN_NAME}" <<'PY'
-          import sys, zipfile
+          import os, sys, zipfile
           archive, name = sys.argv[1], sys.argv[2]
-          forbidden = {
+          forbidden_top = {
               ".git", ".github", ".gitattributes", ".gitignore", ".gitmodules",
+              ".editorconfig", ".nvmrc", ".vscode", ".idea", ".phpunit.result.cache",
               "AGENTS.md", "release.sh", "phpunit.xml", "phpunit.xml.dist",
-              "composer.lock", "node_modules", "docs", "coverage",
+              "phpcs.xml", "phpcs.xml.dist", "phpstan.neon", "phpstan.neon.dist",
+              "composer.lock", "package-lock.json", "node_modules", "coverage", "docs",
           }
+          forbidden_prefixes = (".eslintrc", ".stylelintrc")
           with zipfile.ZipFile(archive) as zf:
               entries = [n for n in zf.namelist() if not n.endswith("/")]
               if f"{name}/version.php" not in entries:
                   sys.exit(f"ERROR: {name}/version.php missing from ZIP root.")
               leaks = []
               for e in entries:
-                  rel = e[len(name) + 1:] if e.startswith(f"{name}/") else e
+                  if not e.startswith(f"{name}/"):
+                      leaks.append(e)
+                      continue
+                  rel = e[len(name) + 1:]
                   top = rel.split("/", 1)[0]
-                  if not e.startswith(f"{name}/") or top in forbidden or rel.endswith((".DS_Store", ".zip")):
+                  basename = os.path.basename(rel)
+                  if (
+                      top in forbidden_top
+                      or top.startswith(forbidden_prefixes)
+                      or basename.startswith(forbidden_prefixes)
+                      or basename in {".DS_Store", "Thumbs.db"}
+                      or rel.endswith(".zip")
+                  ):
                       leaks.append(e)
               if leaks:
                   sys.exit(f"ERROR: Forbidden files leaked into ZIP: {leaks[:10]}")
@@ -130,7 +144,7 @@ jobs:
           PY
 
       - name: Upload release archive artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.meta.outputs.zip_name }}
           path: ${{ steps.meta.outputs.zip_name }}
@@ -143,7 +157,7 @@ jobs:
 
     steps:
       - name: Download release archive
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: ${{ needs.preflight-and-package.outputs.zip_name }}
 
@@ -160,6 +174,9 @@ jobs:
             --title "${COMPONENT} ${TAG} (${PLUGIN_VERSION})" \
             --generate-notes
 
+  # NOTE: MOODLE_MARKETPLACE_TOKEN MUST be a repository-level secret (not an
+  # Environment secret) because GitHub Actions does not allow passing Environment
+  # secrets into a reusable workflow call (`jobs.<id>.uses`).
   check-marketplace-token:
     name: Check Moodle Marketplace Token
     needs: [preflight-and-package, github-release]
@@ -168,7 +185,7 @@ jobs:
       enabled: ${{ steps.check.outputs.enabled }}
 
     steps:
-      - name: Check MOODLE_MARKETPLACE_TOKEN availability
+      - name: Check repository secret MOODLE_MARKETPLACE_TOKEN availability
         id: check
         env:
           MOODLE_MARKETPLACE_TOKEN: ${{ secrets.MOODLE_MARKETPLACE_TOKEN }}
@@ -177,7 +194,7 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "MOODLE_MARKETPLACE_TOKEN is not configured; skipping automated Moodle Marketplace upload."
+            echo "Repository secret MOODLE_MARKETPLACE_TOKEN is not configured; skipping automated Moodle Marketplace upload."
           fi
 
   moodle-marketplace:

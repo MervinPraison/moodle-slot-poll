@@ -4,15 +4,17 @@
     "type": "moodle-mod",
     "license": "GPL-3.0-or-later",
     "homepage": "https://github.com/MervinPraison/moodle-mod_praisonslotpoll",
+    "support": {
+        "issues": "https://github.com/MervinPraison/moodle-mod_praisonslotpoll/issues",
+        "source": "https://github.com/MervinPraison/moodle-mod_praisonslotpoll"
+    },
     "authors": [
         {
             "name": "Mervin Praison"
         }
     ],
     "require": {
-        "composer/installers": "^1.0 || ^2.0"
-    },
-    "extra": {
-        "installer-name": "praisonslotpoll"
+        "php": ">=8.1",
+        "moodle/composer-installer": "*"
     }
 }

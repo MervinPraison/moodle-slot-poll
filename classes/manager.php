@@ -345,6 +345,92 @@ class manager {
     }
 
     /**
+     * Determine whether the user is permitted to vote in the given group scope.
+     *
+     * Unlike viewing in VISIBLEGROUPS mode, voting in a specific group requires
+     * group membership (or accessallgroups). In VISIBLEGROUPS mode, group 0 is
+     * permitted only for global options (option.groupid = 0).
+     *
+     * @param int $userid The user ID.
+     * @param int $groupid The group ID (0 for all participants).
+     * @return bool
+     */
+    public function can_user_vote_in_group(int $userid, int $groupid): bool {
+        $groupmode = $this->get_group_mode();
+        if ($groupmode === NOGROUPS) {
+            return $groupid === 0;
+        }
+
+        if ($groupid < 0) {
+            return false;
+        }
+
+        if (has_capability('moodle/site:accessallgroups', $this->context, $userid)) {
+            if ($groupid === 0) {
+                return true;
+            }
+            return in_array($groupid, $this->get_allowed_group_ids($userid), true);
+        }
+
+        if ($groupid === 0) {
+            return $groupmode === VISIBLEGROUPS;
+        }
+
+        $allowed = $this->get_allowed_group_ids($userid);
+        return in_array($groupid, $allowed, true) && groups_is_member($groupid, $userid);
+    }
+
+    /**
+     * Check whether the given user is allowed to see the confirmed time slot.
+     *
+     * Enforces SEPARATEGROUPS isolation against both the confirmed option's group
+     * and any linked calendar event's group.
+     *
+     * @param int $userid The user ID.
+     * @return bool
+     */
+    public function can_user_see_confirmed_slot(int $userid): bool {
+        global $DB;
+
+        if (!$this->is_confirmed()) {
+            return false;
+        }
+
+        $option = $this->get_option((int) $this->instance->confirmedoptionid);
+        if ($option === null) {
+            return false;
+        }
+
+        if (
+            $this->get_group_mode() === SEPARATEGROUPS
+            && !has_capability('moodle/site:accessallgroups', $this->context, $userid)
+        ) {
+            if ($this->get_effective_group_id($userid, 0) <= 0) {
+                return false;
+            }
+            if ((int) $option->groupid > 0 && !$this->is_user_allowed_in_group($userid, (int) $option->groupid)) {
+                return false;
+            }
+            if (!empty($this->instance->calendareventid)) {
+                $eventrec = $DB->get_record('event', [
+                    'id' => (int) $this->instance->calendareventid,
+                    'modulename' => 'praisonslotpoll',
+                    'instance' => $this->instance->id,
+                ]);
+                if (
+                    $eventrec
+                    && (int) $eventrec->groupid > 0
+                    && !$this->is_user_allowed_in_group($userid, (int) $eventrec->groupid)
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
      * Get enrolled participant user IDs who can view this poll.
      *
      * @param int $groupid Group ID filter (0 for all, < 0 returns empty).
@@ -486,6 +572,7 @@ class manager {
         if ($groupid > 0) {
             $sql = 'SELECT v.optionid, COUNT(DISTINCT v.userid) AS votecount
                       FROM {praisonslotpoll_votes} v
+                      JOIN {user} u ON u.id = v.userid AND u.deleted = 0
                       JOIN {groups_members} gm ON gm.userid = v.userid AND gm.groupid = :groupid
                      WHERE v.pollid = :pollid
                   GROUP BY v.optionid';
@@ -493,6 +580,7 @@ class manager {
         } else {
             $sql = 'SELECT v.optionid, COUNT(DISTINCT v.userid) AS votecount
                       FROM {praisonslotpoll_votes} v
+                      JOIN {user} u ON u.id = v.userid AND u.deleted = 0
                      WHERE v.pollid = :pollid
                   GROUP BY v.optionid';
         }
@@ -523,12 +611,14 @@ class manager {
         if ($groupid > 0) {
             $sql = 'SELECT COUNT(DISTINCT v.userid)
                       FROM {praisonslotpoll_votes} v
+                      JOIN {user} u ON u.id = v.userid AND u.deleted = 0
                       JOIN {groups_members} gm ON gm.userid = v.userid AND gm.groupid = :groupid
                      WHERE v.pollid = :pollid';
             $params['groupid'] = $groupid;
         } else {
             $sql = 'SELECT COUNT(DISTINCT v.userid)
                       FROM {praisonslotpoll_votes} v
+                      JOIN {user} u ON u.id = v.userid AND u.deleted = 0
                      WHERE v.pollid = :pollid';
         }
 
@@ -650,10 +740,12 @@ class manager {
      *
      * Safely creates new options, updates existing options (preserving timestart/timeend
      * when votes already exist or the slot is confirmed), hard-deletes unvoted removed
-     * slots, and soft-archives voted/confirmed removed slots so votes are never orphaned.
+     * slots, soft-archives voted removed slots so votes are never orphaned, and refuses
+     * to remove or archive the currently confirmed slot.
      *
      * @param array $submittedslots List of slot arrays/objects.
      * @return void
+     * @throws moodle_exception If attempting to delete or omit the confirmed slot.
      */
     public function sync_options(array $submittedslots): void {
         global $DB;
@@ -661,108 +753,121 @@ class manager {
         $now = time();
         $transaction = $DB->start_delegated_transaction();
 
-        $existing = $DB->get_records('praisonslotpoll_options', ['pollid' => $this->instance->id]);
-        $votecounts = $this->get_vote_counts(0);
-        $confirmedid = (int) $this->instance->confirmedoptionid;
-        $seenids = [];
-        $sortorder = 0;
+        try {
+            $existing = $DB->get_records('praisonslotpoll_options', ['pollid' => $this->instance->id]);
+            $votecounts = $this->get_vote_counts(0);
+            $confirmedid = (int) $this->instance->confirmedoptionid;
+            $seenids = [];
+            $sortorder = 0;
 
-        foreach ($submittedslots as $rawslot) {
-            $slot = (array) $rawslot;
-            $optionid = (int) ($slot['id'] ?? 0);
-            $delete = !empty($slot['delete']);
-            $timestart = (int) ($slot['timestart'] ?? 0);
-            $timeend = (int) ($slot['timeend'] ?? 0);
-            $label = isset($slot['label']) ? trim((string) $slot['label']) : '';
-            $location = isset($slot['location']) ? trim((string) $slot['location']) : '';
-            $maxvotes = max(0, (int) ($slot['maxvotes'] ?? 0));
-            $groupid = max(0, (int) ($slot['groupid'] ?? 0));
+            foreach ($submittedslots as $rawslot) {
+                $slot = (array) $rawslot;
+                $optionid = (int) ($slot['id'] ?? 0);
+                $delete = !empty($slot['delete']);
+                $timestart = (int) ($slot['timestart'] ?? 0);
+                $timeend = (int) ($slot['timeend'] ?? 0);
+                $label = isset($slot['label']) ? trim((string) $slot['label']) : '';
+                $location = isset($slot['location']) ? trim((string) $slot['location']) : '';
+                $maxvotes = max(0, (int) ($slot['maxvotes'] ?? 0));
+                $hasgroupid = array_key_exists('groupid', $slot);
+                $groupid = $hasgroupid ? max(0, (int) $slot['groupid']) : 0;
 
-            if ($optionid > 0 && isset($existing[$optionid])) {
-                $seenids[$optionid] = true;
-                $current = $existing[$optionid];
+                if ($optionid > 0 && isset($existing[$optionid])) {
+                    $seenids[$optionid] = true;
+                    $current = $existing[$optionid];
+                    $hasvotes = !empty($votecounts[$optionid]);
+                    $isconfirmed = ($confirmedid > 0 && $confirmedid === $optionid);
+                    $isprotected = $hasvotes || $isconfirmed;
+
+                    if ($delete) {
+                        if ($isconfirmed) {
+                            throw new moodle_exception('error:cannotdeleteconfirmedslot', 'mod_praisonslotpoll');
+                        }
+                        if ($hasvotes) {
+                            $current->isarchived = 1;
+                            $current->timemodified = $now;
+                            $DB->update_record('praisonslotpoll_options', $current);
+                        } else {
+                            $DB->delete_records('praisonslotpoll_options', [
+                                'id' => $optionid,
+                                'pollid' => $this->instance->id,
+                            ]);
+                        }
+                        continue;
+                    }
+
+                    // Preserve timestamps on voted or confirmed options.
+                    if (!$isprotected) {
+                        if ($timestart > 0 && $timeend > $timestart) {
+                            $current->timestart = $timestart;
+                            $current->timeend = $timeend;
+                        }
+                    }
+
+                    $current->label = ($label !== '') ? $label : null;
+                    $current->location = ($location !== '') ? $location : null;
+                    $current->maxvotes = $maxvotes;
+                    if ($hasgroupid) {
+                        $current->groupid = $groupid;
+                    }
+                    $current->sortorder = $sortorder++;
+                    $current->isarchived = 0;
+                    $current->timemodified = $now;
+                    $DB->update_record('praisonslotpoll_options', $current);
+                } else if (!$delete) {
+                    if ($timestart <= 0 || $timeend <= $timestart) {
+                        continue;
+                    }
+
+                    $record = (object) [
+                        'pollid' => $this->instance->id,
+                        'timestart' => $timestart,
+                        'timeend' => $timeend,
+                        'label' => ($label !== '') ? $label : null,
+                        'location' => ($location !== '') ? $location : null,
+                        'maxvotes' => $maxvotes,
+                        'groupid' => $groupid,
+                        'sortorder' => $sortorder++,
+                        'isarchived' => 0,
+                        'timecreated' => $now,
+                        'timemodified' => $now,
+                    ];
+                    $DB->insert_record('praisonslotpoll_options', $record);
+                }
+            }
+
+            // Handle any existing non-archived slots omitted from the submitted list.
+            foreach ($existing as $optionid => $current) {
+                if (isset($seenids[$optionid]) || !empty($current->isarchived)) {
+                    continue;
+                }
+                if ($confirmedid > 0 && $confirmedid === (int) $optionid) {
+                    throw new moodle_exception('error:cannotdeleteconfirmedslot', 'mod_praisonslotpoll');
+                }
                 $hasvotes = !empty($votecounts[$optionid]);
-                $isprotected = $hasvotes || ($confirmedid === $optionid);
-
-                if ($delete) {
-                    if ($isprotected) {
-                        $current->isarchived = 1;
-                        $current->timemodified = $now;
-                        $DB->update_record('praisonslotpoll_options', $current);
-                    } else {
-                        $DB->delete_records('praisonslotpoll_options', [
-                            'id' => $optionid,
-                            'pollid' => $this->instance->id,
-                        ]);
-                    }
-                    continue;
+                if ($hasvotes) {
+                    $current->isarchived = 1;
+                    $current->timemodified = $now;
+                    $DB->update_record('praisonslotpoll_options', $current);
+                } else {
+                    $DB->delete_records('praisonslotpoll_options', [
+                        'id' => $optionid,
+                        'pollid' => $this->instance->id,
+                    ]);
                 }
-
-                // Preserve timestamps on voted or confirmed options.
-                if (!$isprotected) {
-                    if ($timestart > 0 && $timeend > $timestart) {
-                        $current->timestart = $timestart;
-                        $current->timeend = $timeend;
-                    }
-                }
-
-                $current->label = ($label !== '') ? $label : null;
-                $current->location = ($location !== '') ? $location : null;
-                $current->maxvotes = $maxvotes;
-                $current->groupid = $groupid;
-                $current->sortorder = $sortorder++;
-                $current->isarchived = 0;
-                $current->timemodified = $now;
-                $DB->update_record('praisonslotpoll_options', $current);
-            } else if (!$delete) {
-                if ($timestart <= 0 || $timeend <= $timestart) {
-                    continue;
-                }
-
-                $record = (object) [
-                    'pollid' => $this->instance->id,
-                    'timestart' => $timestart,
-                    'timeend' => $timeend,
-                    'label' => ($label !== '') ? $label : null,
-                    'location' => ($location !== '') ? $location : null,
-                    'maxvotes' => $maxvotes,
-                    'groupid' => $groupid,
-                    'sortorder' => $sortorder++,
-                    'isarchived' => 0,
-                    'timecreated' => $now,
-                    'timemodified' => $now,
-                ];
-                $DB->insert_record('praisonslotpoll_options', $record);
             }
+
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            $transaction->rollback($e);
         }
-
-        // Handle any existing non-archived slots omitted from the submitted list.
-        foreach ($existing as $optionid => $current) {
-            if (isset($seenids[$optionid]) || !empty($current->isarchived)) {
-                continue;
-            }
-            $hasvotes = !empty($votecounts[$optionid]);
-            $isprotected = $hasvotes || ($confirmedid === (int) $optionid);
-            if ($isprotected) {
-                $current->isarchived = 1;
-                $current->timemodified = $now;
-                $DB->update_record('praisonslotpoll_options', $current);
-            } else {
-                $DB->delete_records('praisonslotpoll_options', [
-                    'id' => $optionid,
-                    'pollid' => $this->instance->id,
-                ]);
-            }
-        }
-
-        $transaction->allow_commit();
     }
 
     /**
      * Cast or update availability votes for a user.
      *
      * Validates poll state, multiplicity, option ownership, group isolation, and
-     * enforces per-slot capacity limits with ascending-ID distributed locks.
+     * enforces per-slot capacity limits with per-user and ascending-ID distributed locks.
      *
      * @param int $userid The voting user ID.
      * @param int[] $optionids Selected slot option IDs.
@@ -785,31 +890,14 @@ class manager {
         )));
         sort($cleanids, SORT_NUMERIC);
 
-        if (empty($cleanids)) {
-            if (!empty($this->instance->allowretract)) {
-                $this->retract_votes($userid);
-                return [];
-            }
-            throw new moodle_exception('error:nooptionselected', 'mod_praisonslotpoll');
-        }
-
         if (empty($this->instance->allowmultiple) && count($cleanids) > 1) {
             throw new moodle_exception('error:multiplenotallowed', 'mod_praisonslotpoll');
         }
 
         $groupmode = $this->get_group_mode();
-        $effectivegroupid = 0;
-        if ($groupmode !== NOGROUPS) {
-            if ($groupid > 0 && !$this->is_user_allowed_in_group($userid, $groupid)) {
-                throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
-            }
-            $effectivegroupid = $this->get_effective_group_id($userid, $groupid);
-            if ($effectivegroupid < 0) {
-                throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
-            }
-        }
+        $effectivegroupid = $this->resolve_voting_group($userid, $groupid);
+        $availableoptions = $this->get_votable_options($userid, $effectivegroupid);
 
-        $availableoptions = $this->get_options(false, $effectivegroupid);
         $lockids = [];
         foreach ($cleanids as $optid) {
             if (!isset($availableoptions[$optid])) {
@@ -821,10 +909,18 @@ class manager {
         }
 
         $locks = [];
-        $lockfactory = !empty($lockids) ? lock_config::get_lock_factory('mod_praisonslotpoll') : null;
+        $lockfactory = lock_config::get_lock_factory('mod_praisonslotpoll');
+        $retractedonly = false;
 
         try {
-            // Acquire locks in ascending option ID order to prevent deadlocks.
+            // Always serialize concurrent submissions for the same (poll, user) pair first.
+            $userlock = $lockfactory->get_lock('user_' . $this->instance->id . '_' . $userid, 10);
+            if (!$userlock) {
+                throw new moodle_exception('error:locktimeout', 'mod_praisonslotpoll');
+            }
+            $locks[] = $userlock;
+
+            // Acquire option locks in ascending option ID order to prevent deadlocks.
             sort($lockids, SORT_NUMERIC);
             foreach ($lockids as $optid) {
                 $lock = $lockfactory->get_lock('poll_' . $this->instance->id . '_opt_' . $optid, 10);
@@ -837,54 +933,89 @@ class manager {
             $now = time();
             $transaction = $DB->start_delegated_transaction();
 
-            $currentvotes = $this->get_user_votes($userid);
-            $toadd = array_values(array_diff($cleanids, $currentvotes));
-            $toremove = array_values(array_diff($currentvotes, $cleanids));
+            try {
+                $currentvotes = $this->get_user_votes($userid);
+                $availableids = array_map('intval', array_keys($availableoptions));
+                $scopedcurrentvotes = array_values(array_intersect($currentvotes, $availableids));
 
-            if (!empty($toremove) && empty($this->instance->allowretract)) {
-                throw new moodle_exception('error:retractnotallowed', 'mod_praisonslotpoll');
-            }
+                if (empty($cleanids)) {
+                    if (empty($scopedcurrentvotes) || empty($this->instance->allowmultiple)) {
+                        throw new moodle_exception('error:nooptionselected', 'mod_praisonslotpoll');
+                    }
+                    if (empty($this->instance->allowretract)) {
+                        throw new moodle_exception('error:retractnotallowed', 'mod_praisonslotpoll');
+                    }
 
-            // Enforce capacity limits inside locks and transaction.
-            if (!empty($toadd)) {
-                $countscope = ($groupmode !== NOGROUPS && $effectivegroupid > 0) ? $effectivegroupid : 0;
-                $counts = $this->get_vote_counts($countscope);
-                foreach ($toadd as $optid) {
-                    $limit = $this->get_effective_max_votes($availableoptions[$optid]);
-                    if ($limit > 0 && ($counts[$optid] ?? 0) >= $limit) {
-                        throw new moodle_exception('error:slotfull', 'mod_praisonslotpoll');
+                    [$insql, $inparams] = $DB->get_in_or_equal($scopedcurrentvotes, SQL_PARAMS_NAMED, 'rm');
+                    $inparams['pollid'] = $this->instance->id;
+                    $inparams['userid'] = $userid;
+                    $DB->delete_records_select(
+                        'praisonslotpoll_votes',
+                        "pollid = :pollid AND userid = :userid AND optionid {$insql}",
+                        $inparams
+                    );
+                    $retractedonly = true;
+                } else {
+                    $toadd = array_values(array_diff($cleanids, $scopedcurrentvotes));
+                    $toremove = array_values(array_diff($scopedcurrentvotes, $cleanids));
+
+                    if (!empty($toremove) && empty($this->instance->allowretract)) {
+                        throw new moodle_exception('error:retractnotallowed', 'mod_praisonslotpoll');
+                    }
+
+                    // Enforce capacity limits inside locks and transaction.
+                    if (!empty($toadd)) {
+                        $this->assert_slot_capacities($toadd, $availableoptions, $groupmode, $effectivegroupid);
+                    }
+
+                    if (!empty($toremove)) {
+                        [$insql, $inparams] = $DB->get_in_or_equal($toremove, SQL_PARAMS_NAMED, 'rm');
+                        $inparams['pollid'] = $this->instance->id;
+                        $inparams['userid'] = $userid;
+                        $DB->delete_records_select(
+                            'praisonslotpoll_votes',
+                            "pollid = :pollid AND userid = :userid AND optionid {$insql}",
+                            $inparams
+                        );
+                    }
+
+                    foreach ($toadd as $optid) {
+                        $record = (object) [
+                            'pollid' => $this->instance->id,
+                            'optionid' => $optid,
+                            'userid' => $userid,
+                            'groupid' => $effectivegroupid,
+                            'timecreated' => $now,
+                            'timemodified' => $now,
+                        ];
+                        $DB->insert_record('praisonslotpoll_votes', $record);
                     }
                 }
-            }
 
-            if (!empty($toremove)) {
-                [$insql, $inparams] = $DB->get_in_or_equal($toremove, SQL_PARAMS_NAMED, 'rm');
-                $inparams['pollid'] = $this->instance->id;
-                $inparams['userid'] = $userid;
-                $DB->delete_records_select(
-                    'praisonslotpoll_votes',
-                    "pollid = :pollid AND userid = :userid AND optionid {$insql}",
-                    $inparams
-                );
+                $transaction->allow_commit();
+            } catch (\Throwable $e) {
+                $transaction->rollback($e);
             }
-
-            foreach ($toadd as $optid) {
-                $record = (object) [
-                    'pollid' => $this->instance->id,
-                    'optionid' => $optid,
-                    'userid' => $userid,
-                    'groupid' => $effectivegroupid,
-                    'timecreated' => $now,
-                    'timemodified' => $now,
-                ];
-                $DB->insert_record('praisonslotpoll_votes', $record);
-            }
-
-            $transaction->allow_commit();
         } finally {
             foreach (array_reverse($locks) as $lock) {
                 $lock->release();
             }
+        }
+
+        if ($retractedonly) {
+            if (!$this->has_user_voted($userid)) {
+                $this->update_completion_state($userid, COMPLETION_INCOMPLETE);
+            }
+            $event = vote_retracted::create([
+                'objectid' => $this->instance->id,
+                'context' => $this->context,
+                'userid' => $userid,
+            ]);
+            $event->add_record_snapshot('course', $this->course);
+            $event->add_record_snapshot('praisonslotpoll', $this->instance);
+            $event->trigger();
+
+            return [];
         }
 
         $this->update_completion_state($userid, COMPLETION_COMPLETE);
@@ -969,42 +1100,40 @@ class manager {
             throw new moodle_exception('error:invalidoption', 'mod_praisonslotpoll');
         }
 
-        if ($groupid > 0) {
-            $group = groups_get_group($groupid);
-            if (!$group || (int) $group->courseid !== (int) $this->course->id) {
-                throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
-            }
-        } else {
-            $groupid = 0;
-        }
+        $groupid = $this->validate_confirm_group($option, $actorid, $groupid);
 
         $now = time();
         $cleannote = trim($note);
 
         $transaction = $DB->start_delegated_transaction();
 
-        $this->instance->confirmedoptionid = $optionid;
-        $this->instance->confirmedby = $actorid;
-        $this->instance->timeconfirmed = $now;
-        $this->instance->confirmnote = ($cleannote !== '') ? $cleannote : null;
-        $this->instance->timemodified = $now;
+        $confirmseq = 1;
+        try {
+            $this->instance->confirmedoptionid = $optionid;
+            $this->instance->confirmedby = $actorid;
+            $this->instance->timeconfirmed = $now;
+            $this->instance->confirmnote = ($cleannote !== '') ? $cleannote : null;
+            $this->instance->timemodified = $now;
 
-        if ($createcalendar) {
-            $this->instance->calendareventid = $this->upsert_calendar_event($option, $cleannote, $groupid);
-        } else {
-            $this->delete_calendar_event();
-            $this->instance->calendareventid = 0;
+            if ($createcalendar) {
+                $this->instance->calendareventid = $this->upsert_calendar_event($option, $cleannote, $groupid);
+            } else {
+                $this->delete_calendar_event();
+                $this->instance->calendareventid = 0;
+            }
+
+            $DB->update_record('praisonslotpoll', $this->instance);
+
+            $maxseq = (int) $DB->get_field_sql(
+                'SELECT COALESCE(MAX(confirmseq), 0) FROM {praisonslotpoll_notifs} WHERE pollid = :pollid',
+                ['pollid' => $this->instance->id]
+            );
+            $confirmseq = $maxseq + 1;
+
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            $transaction->rollback($e);
         }
-
-        $DB->update_record('praisonslotpoll', $this->instance);
-
-        $maxseq = (int) $DB->get_field_sql(
-            'SELECT COALESCE(MAX(confirmseq), 0) FROM {praisonslotpoll_notifs} WHERE pollid = :pollid',
-            ['pollid' => $this->instance->id]
-        );
-        $confirmseq = $maxseq + 1;
-
-        $transaction->allow_commit();
 
         \course_modinfo::purge_course_module_cache((int) $this->course->id, (int) $this->cm->id);
 
@@ -1018,6 +1147,7 @@ class manager {
                 'sentby' => $actorid,
                 'groupid' => $groupid,
                 'note' => $cleannote,
+                'timeconfirmed' => (int) $this->instance->timeconfirmed,
             ]);
             task_manager::queue_adhoc_task($task, true);
         }
@@ -1042,26 +1172,34 @@ class manager {
      * Reopen a confirmed poll and remove any linked calendar event.
      *
      * @param int $actorid The user ID reopening the poll.
+     * @param int $groupid Optional active group context ID (0 for all).
      * @return void
+     * @throws moodle_exception If the actor is not allowed to reopen in the target group.
      */
-    public function reopen_poll(int $actorid): void {
+    public function reopen_poll(int $actorid, int $groupid = 0): void {
         global $DB;
+
+        $this->assert_can_reopen($actorid, $groupid);
 
         $now = time();
         $transaction = $DB->start_delegated_transaction();
 
-        $this->delete_calendar_event();
+        try {
+            $this->delete_calendar_event();
 
-        $this->instance->confirmedoptionid = 0;
-        $this->instance->confirmedby = 0;
-        $this->instance->timeconfirmed = 0;
-        $this->instance->confirmnote = null;
-        $this->instance->calendareventid = 0;
-        $this->instance->timemodified = $now;
+            $this->instance->confirmedoptionid = 0;
+            $this->instance->confirmedby = 0;
+            $this->instance->timeconfirmed = 0;
+            $this->instance->confirmnote = null;
+            $this->instance->calendareventid = 0;
+            $this->instance->timemodified = $now;
 
-        $DB->update_record('praisonslotpoll', $this->instance);
+            $DB->update_record('praisonslotpoll', $this->instance);
 
-        $transaction->allow_commit();
+            $transaction->allow_commit();
+        } catch (\Throwable $e) {
+            $transaction->rollback($e);
+        }
 
         \course_modinfo::purge_course_module_cache((int) $this->course->id, (int) $this->cm->id);
 
@@ -1073,6 +1211,41 @@ class manager {
         $event->add_record_snapshot('course', $this->course);
         $event->add_record_snapshot('praisonslotpoll', $this->instance);
         $event->trigger();
+    }
+
+    /**
+     * Refresh the linked Moodle calendar event metadata for the confirmed slot.
+     *
+     * Safely no-ops if the poll is not confirmed or the linked event no longer exists.
+     *
+     * @return void
+     */
+    public function refresh_confirmed_calendar_event(): void {
+        global $DB;
+
+        if (!$this->is_confirmed() || empty($this->instance->calendareventid)) {
+            return;
+        }
+
+        $option = $this->get_option((int) $this->instance->confirmedoptionid);
+        if ($option === null) {
+            return;
+        }
+
+        $eventrec = $DB->get_record('event', [
+            'id' => (int) $this->instance->calendareventid,
+            'modulename' => 'praisonslotpoll',
+            'instance' => $this->instance->id,
+        ]);
+        if (!$eventrec) {
+            return;
+        }
+
+        $this->upsert_calendar_event(
+            $option,
+            (string) ($this->instance->confirmnote ?? ''),
+            (int) $eventrec->groupid
+        );
     }
 
     /**
@@ -1091,7 +1264,7 @@ class manager {
 
         if (
             in_array($value[0], ['=', '+', '-', '@', "\t", "\r"], true)
-            || preg_match('/^\s+[=+\-@\t\r]/', $value) === 1
+            || preg_match('/^\s+[=+\-@\t\r]/u', $value) === 1
         ) {
             return "'" . $value;
         }
@@ -1116,6 +1289,10 @@ class manager {
         $option = $this->get_option((int) $this->instance->confirmedoptionid);
         if ($option === null) {
             throw new moodle_exception('error:notconfirmed', 'mod_praisonslotpoll');
+        }
+
+        if (!$this->can_user_see_confirmed_slot($userid)) {
+            throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
         }
 
         $host = parse_url($CFG->wwwroot, PHP_URL_HOST) ?: 'moodle.local';
@@ -1190,10 +1367,13 @@ class manager {
      * Build neutralized export rows matching get_export_columns().
      *
      * @param int $groupid Group ID filter (0 for all participants).
+     * @param stdClass[]|null $options Optional pre-fetched options array matching get_export_columns().
      * @return array<int, array<string, string>>
      */
-    public function get_export_rows(int $groupid = 0): array {
-        $options = $this->get_options(false, $groupid);
+    public function get_export_rows(int $groupid = 0, ?array $options = null): array {
+        if ($options === null) {
+            $options = $this->get_options(false, $groupid);
+        }
         $reportrows = $this->get_report_rows($groupid);
 
         $yes = get_string('yes');
@@ -1322,7 +1502,7 @@ class manager {
         $eventdata->location = !empty($option->location) ? (string) $option->location : '';
 
         if (!empty($this->instance->calendareventid)) {
-            $existing = \calendar_event::load((int) $this->instance->calendareventid);
+            $existing = $this->load_owned_calendar_event((int) $this->instance->calendareventid);
             if ($existing) {
                 $existing->update($eventdata, false);
                 return (int) $existing->id;
@@ -1344,7 +1524,7 @@ class manager {
         require_once($CFG->dirroot . '/calendar/lib.php');
 
         if (!empty($this->instance->calendareventid)) {
-            $event = \calendar_event::load((int) $this->instance->calendareventid);
+            $event = $this->load_owned_calendar_event((int) $this->instance->calendareventid);
             if ($event) {
                 $event->delete();
             }
@@ -1354,11 +1534,257 @@ class manager {
             'modulename' => 'praisonslotpoll',
             'instance' => $this->instance->id,
             'eventtype' => self::CALENDAR_EVENT_TYPE_CONFIRMED,
-        ], '', 'id');
+        ]);
         foreach ($orphans as $orphan) {
-            $event = \calendar_event::load((int) $orphan->id);
+            $event = \calendar_event::load($orphan);
             if ($event) {
                 $event->delete();
+            }
+        }
+    }
+
+    /**
+     * Safely load a calendar event owned by this poll instance without throwing on missing rows.
+     *
+     * @param int $eventid Calendar event ID.
+     * @return \calendar_event|null
+     */
+    private function load_owned_calendar_event(int $eventid): ?\calendar_event {
+        global $DB;
+
+        $eventrec = $DB->get_record('event', [
+            'id' => $eventid,
+            'modulename' => 'praisonslotpoll',
+            'instance' => $this->instance->id,
+        ]);
+        if (!$eventrec) {
+            return null;
+        }
+
+        $event = \calendar_event::load($eventrec);
+        return $event ?: null;
+    }
+
+    /**
+     * Resolve and authorize the effective group ID for voting.
+     *
+     * @param int $userid The voting user ID.
+     * @param int $groupid Requested group ID.
+     * @return int Effective group ID.
+     * @throws moodle_exception If the user is not permitted to vote in the requested/effective group.
+     */
+    private function resolve_voting_group(int $userid, int $groupid): int {
+        if ($groupid < 0) {
+            throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+        }
+
+        $groupmode = $this->get_group_mode();
+        if ($groupmode === NOGROUPS) {
+            if ($groupid > 0) {
+                throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+            }
+            return 0;
+        }
+
+        if ($groupid > 0 && !$this->can_user_vote_in_group($userid, $groupid)) {
+            throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+        }
+
+        $effectivegroupid = $this->get_effective_group_id($userid, $groupid);
+        if ($effectivegroupid < 0 || !$this->can_user_vote_in_group($userid, $effectivegroupid)) {
+            throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+        }
+
+        return $effectivegroupid;
+    }
+
+    /**
+     * Return active slot options votable by the user in the resolved group scope.
+     *
+     * @param int $userid The voting user ID.
+     * @param int $effectivegroupid The resolved effective group ID.
+     * @return stdClass[] Keyed by option ID.
+     */
+    private function get_votable_options(int $userid, int $effectivegroupid): array {
+        $options = $this->get_options(false, $effectivegroupid);
+
+        if (
+            $this->get_group_mode() !== NOGROUPS
+            && $effectivegroupid === 0
+            && !has_capability('moodle/site:accessallgroups', $this->context, $userid)
+        ) {
+            $options = array_filter(
+                $options,
+                static function (stdClass $option): bool {
+                    return (int) $option->groupid === 0;
+                }
+            );
+        }
+
+        return $options;
+    }
+
+    /**
+     * Assert that every option being added still has available capacity.
+     *
+     * In VISIBLEGROUPS mode, global options (groupid = 0) are counted across the whole poll
+     * so participants cannot bypass capacity limits by switching groups.
+     *
+     * @param int[] $toadd Option IDs being added.
+     * @param stdClass[] $availableoptions Active votable options keyed by ID.
+     * @param int $groupmode Effective activity group mode.
+     * @param int $effectivegroupid Effective voting group ID.
+     * @return void
+     * @throws moodle_exception If any option is already at capacity.
+     */
+    private function assert_slot_capacities(
+        array $toadd,
+        array $availableoptions,
+        int $groupmode,
+        int $effectivegroupid
+    ): void {
+        $globalcounts = null;
+        $groupcounts = null;
+
+        foreach ($toadd as $optid) {
+            $option = $availableoptions[$optid];
+            $limit = $this->get_effective_max_votes($option);
+            if ($limit <= 0) {
+                continue;
+            }
+
+            $useglobal = ($groupmode === NOGROUPS)
+                || ($effectivegroupid === 0)
+                || ($groupmode === VISIBLEGROUPS && (int) $option->groupid === 0);
+
+            if ($useglobal) {
+                if ($globalcounts === null) {
+                    $globalcounts = $this->get_vote_counts(0);
+                }
+                $currentcount = $globalcounts[$optid] ?? 0;
+            } else {
+                if ($groupcounts === null) {
+                    $groupcounts = $this->get_vote_counts($effectivegroupid);
+                }
+                $currentcount = $groupcounts[$optid] ?? 0;
+            }
+
+            if ($currentcount >= $limit) {
+                throw new moodle_exception('error:slotfull', 'mod_praisonslotpoll');
+            }
+        }
+    }
+
+    /**
+     * Validate and resolve the target group ID when confirming a slot.
+     *
+     * Never upgrades a negative group ID to 0, enforces SEPARATEGROUPS permissions,
+     * and scopes group-only slots strictly to their owning group.
+     *
+     * @param stdClass $option The slot option being confirmed.
+     * @param int $actorid The confirming user ID.
+     * @param int $groupid Requested target group ID.
+     * @return int Validated target group ID.
+     * @throws moodle_exception If the actor or option is not allowed in the target group.
+     */
+    private function validate_confirm_group(stdClass $option, int $actorid, int $groupid): int {
+        if ($groupid < 0) {
+            throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+        }
+
+        if ($groupid > 0) {
+            $group = groups_get_group($groupid);
+            if (!$group || (int) $group->courseid !== (int) $this->course->id) {
+                throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+            }
+        }
+
+        $groupmode = $this->get_group_mode();
+        if ($groupmode !== NOGROUPS) {
+            if (!$this->is_user_allowed_in_group($actorid, $groupid)) {
+                throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+            }
+            if (
+                $groupid === 0
+                && $groupmode === SEPARATEGROUPS
+                && !has_capability('moodle/site:accessallgroups', $this->context, $actorid)
+            ) {
+                throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+            }
+        }
+
+        $optiongroupid = (int) $option->groupid;
+        if ($optiongroupid > 0) {
+            $optgroup = groups_get_group($optiongroupid);
+            if (!$optgroup || (int) $optgroup->courseid !== (int) $this->course->id) {
+                throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+            }
+            if ($groupmode !== NOGROUPS && !$this->is_user_allowed_in_group($actorid, $optiongroupid)) {
+                throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+            }
+            if ($groupid > 0 && $groupid !== $optiongroupid) {
+                throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+            }
+            if ($groupid === 0) {
+                $groupid = $optiongroupid;
+            }
+        }
+
+        return $groupid;
+    }
+
+    /**
+     * Assert that the actor is permitted to reopen the poll in the given group context.
+     *
+     * @param int $actorid The user ID reopening the poll.
+     * @param int $groupid Requested group context ID.
+     * @return void
+     * @throws moodle_exception If the actor lacks permission in SEPARATEGROUPS mode.
+     */
+    private function assert_can_reopen(int $actorid, int $groupid): void {
+        global $DB;
+
+        if ($groupid < 0) {
+            throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+        }
+
+        if (
+            $this->get_group_mode() !== SEPARATEGROUPS
+            || has_capability('moodle/site:accessallgroups', $this->context, $actorid)
+        ) {
+            return;
+        }
+
+        if ($groupid > 0 && !$this->is_user_allowed_in_group($actorid, $groupid)) {
+            throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+        }
+
+        if ($this->get_effective_group_id($actorid, $groupid) <= 0) {
+            throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
+        }
+
+        $targetgids = [];
+        if (!empty($this->instance->confirmedoptionid)) {
+            $confirmedopt = $this->get_option((int) $this->instance->confirmedoptionid);
+            if ($confirmedopt !== null && (int) $confirmedopt->groupid > 0) {
+                $targetgids[] = (int) $confirmedopt->groupid;
+            }
+        }
+
+        if (!empty($this->instance->calendareventid)) {
+            $eventrec = $DB->get_record('event', [
+                'id' => (int) $this->instance->calendareventid,
+                'modulename' => 'praisonslotpoll',
+                'instance' => $this->instance->id,
+            ]);
+            if ($eventrec && (int) $eventrec->groupid > 0) {
+                $targetgids[] = (int) $eventrec->groupid;
+            }
+        }
+
+        foreach (array_unique($targetgids) as $targetgid) {
+            if (!$this->is_user_allowed_in_group($actorid, $targetgid)) {
+                throw new moodle_exception('error:invalidgroup', 'mod_praisonslotpoll');
             }
         }
     }

@@ -53,7 +53,8 @@
         "viewurl": "https://example.com/mod/praisonslotpoll/view.php?id=10",
         "sesskey": "abc123",
         "groupid": 0,
-        "selectioncountertemplate": "Selected slots: {count}",
+        "selectioncounttemplate": "{$a} slot(s) selected",
+        "initialselectioncount": "1 slot(s) selected",
         "options": [
             {
                 "id": 1,
@@ -135,7 +136,7 @@
         {{#confirmedslot}}
             <div class="mod-praisonslotpoll-confirmed-banner" role="status">
                 <div class="mod-praisonslotpoll-confirmed-header">
-                    <h3 class="h5 mb-0">{{#str}}confirmedslotheading, mod_praisonslotpoll{{/str}}</h3>
+                    <h2 class="h5 mb-0">{{#str}}confirmedslotheading, mod_praisonslotpoll{{/str}}</h2>
                     <a class="btn btn-success btn-sm" href="{{icalurl}}">
                         {{#str}}downloadical, mod_praisonslotpoll{{/str}}
                     </a>
@@ -146,7 +147,7 @@
                 </p>
                 {{#location}}
                     <p class="mb-1">
-                        <strong>{{#str}}slotlocation, mod_praisonslotpoll{{/str}}:</strong> {{location}}
+                        <strong>{{#str}}location, mod_praisonslotpoll{{/str}}:</strong> {{location}}
                     </p>
                 {{/location}}
                 {{#note}}
@@ -157,7 +158,7 @@
     {{/isconfirmed}}
 
     {{^hasoptions}}
-        <div class="alert alert-info" role="alert">
+        <div class="alert alert-info" role="status">
             {{#str}}nooptionsavailable, mod_praisonslotpoll{{/str}}
         </div>
     {{/hasoptions}}
@@ -169,75 +170,83 @@
                 <input type="hidden" name="action" value="vote">
                 <input type="hidden" name="group" value="{{groupid}}">
 
-                <div class="mod-praisonslotpoll-slot-list">
-                    {{#options}}
-                        <div class="mod-praisonslotpoll-slot-card {{#selected}}mod-praisonslotpoll-slot-card-selected{{/selected}} {{#isconfirmed}}mod-praisonslotpoll-slot-card-confirmed{{/isconfirmed}} {{#isfull}}mod-praisonslotpoll-slot-card-full{{/isfull}}"
-                             data-region="praisonslotpoll-slot-card">
-                            <div class="mod-praisonslotpoll-slot-row">
-                                <label class="mod-praisonslotpoll-slot-choice" for="praisonslotpoll-option-{{id}}">
-                                    {{#allowmultiple}}
-                                        <input class="mod-praisonslotpoll-slot-input"
-                                               type="checkbox"
-                                               id="praisonslotpoll-option-{{id}}"
-                                               name="optionids[]"
-                                               value="{{id}}"
-                                               data-region="praisonslotpoll-slot-input"
-                                               {{#selected}}checked="checked"{{/selected}}
-                                               {{#disabled}}disabled="disabled"{{/disabled}}>
-                                    {{/allowmultiple}}
-                                    {{^allowmultiple}}
-                                        <input class="mod-praisonslotpoll-slot-input"
-                                               type="radio"
-                                               id="praisonslotpoll-option-{{id}}"
-                                               name="optionids[]"
-                                               value="{{id}}"
-                                               data-region="praisonslotpoll-slot-input"
-                                               {{#selected}}checked="checked"{{/selected}}
-                                               {{#disabled}}disabled="disabled"{{/disabled}}>
-                                    {{/allowmultiple}}
-                                    <span class="mod-praisonslotpoll-slot-details">
-                                        <span class="mod-praisonslotpoll-slot-title">{{label}}</span>
-                                        {{#timerange}}
-                                            <span class="mod-praisonslotpoll-slot-time">{{timerange}}</span>
-                                        {{/timerange}}
-                                        {{#location}}
-                                            <span class="mod-praisonslotpoll-slot-time">
-                                                {{#str}}slotlocation, mod_praisonslotpoll{{/str}}: {{location}}
+                <fieldset class="mod-praisonslotpoll-slot-fieldset">
+                    <legend class="mod-praisonslotpoll-slot-legend">
+                        {{#allowmultiple}}{{#str}}selectslots, mod_praisonslotpoll{{/str}}{{/allowmultiple}}
+                        {{^allowmultiple}}{{#str}}selectslot, mod_praisonslotpoll{{/str}}{{/allowmultiple}}
+                    </legend>
+                    <div class="mod-praisonslotpoll-slot-list">
+                        {{#options}}
+                            <div class="mod-praisonslotpoll-slot-card {{#selected}}mod-praisonslotpoll-slot-card-selected{{/selected}} {{#isconfirmed}}mod-praisonslotpoll-slot-card-confirmed{{/isconfirmed}} {{#isfull}}mod-praisonslotpoll-slot-card-full{{/isfull}}"
+                                 data-region="praisonslotpoll-slot-card">
+                                <div class="mod-praisonslotpoll-slot-row">
+                                    <label class="mod-praisonslotpoll-slot-choice" for="praisonslotpoll-option-{{id}}">
+                                        {{#allowmultiple}}
+                                            <input class="mod-praisonslotpoll-slot-input"
+                                                   type="checkbox"
+                                                   id="praisonslotpoll-option-{{id}}"
+                                                   name="optionids[]"
+                                                   value="{{id}}"
+                                                   aria-describedby="praisonslotpoll-option-meta-{{id}}"
+                                                   data-region="praisonslotpoll-slot-input"
+                                                   {{#selected}}checked="checked"{{/selected}}
+                                                   {{#disabled}}disabled="disabled"{{/disabled}}>
+                                        {{/allowmultiple}}
+                                        {{^allowmultiple}}
+                                            <input class="mod-praisonslotpoll-slot-input"
+                                                   type="radio"
+                                                   id="praisonslotpoll-option-{{id}}"
+                                                   name="optionids[]"
+                                                   value="{{id}}"
+                                                   aria-describedby="praisonslotpoll-option-meta-{{id}}"
+                                                   data-region="praisonslotpoll-slot-input"
+                                                   {{#selected}}checked="checked"{{/selected}}
+                                                   {{#disabled}}disabled="disabled"{{/disabled}}>
+                                        {{/allowmultiple}}
+                                        <span class="mod-praisonslotpoll-slot-details">
+                                            <span class="mod-praisonslotpoll-slot-title">{{label}}</span>
+                                            {{#timerange}}
+                                                <span class="mod-praisonslotpoll-slot-time">{{timerange}}</span>
+                                            {{/timerange}}
+                                            {{#location}}
+                                                <span class="mod-praisonslotpoll-slot-time">
+                                                    {{#str}}location, mod_praisonslotpoll{{/str}}: {{location}}
+                                                </span>
+                                            {{/location}}
+                                        </span>
+                                    </label>
+                                    <div id="praisonslotpoll-option-meta-{{id}}" class="mod-praisonslotpoll-slot-badges">
+                                        {{#isconfirmed}}
+                                            <span class="mod-praisonslotpoll-badge mod-praisonslotpoll-badge-confirmed">
+                                                {{#str}}confirmedbadge, mod_praisonslotpoll{{/str}}
                                             </span>
-                                        {{/location}}
-                                    </span>
-                                </label>
-                                <div class="mod-praisonslotpoll-slot-badges">
-                                    {{#isconfirmed}}
-                                        <span class="mod-praisonslotpoll-badge mod-praisonslotpoll-badge-confirmed">
-                                            {{#str}}confirmedbadge, mod_praisonslotpoll{{/str}}
-                                        </span>
-                                    {{/isconfirmed}}
-                                    {{#hascapacity}}
-                                        <span class="mod-praisonslotpoll-badge {{#isfull}}mod-praisonslotpoll-badge-full{{/isfull}}">
-                                            {{capacitylabel}}
-                                        </span>
-                                    {{/hascapacity}}
-                                    {{#showresults}}
-                                        <span class="mod-praisonslotpoll-badge">{{votecountlabel}}</span>
-                                    {{/showresults}}
+                                        {{/isconfirmed}}
+                                        {{#hascapacity}}
+                                            <span class="mod-praisonslotpoll-badge {{#isfull}}mod-praisonslotpoll-badge-full{{/isfull}}">
+                                                {{capacitylabel}}
+                                            </span>
+                                        {{/hascapacity}}
+                                        {{#showresults}}
+                                            <span class="mod-praisonslotpoll-badge">{{votecountlabel}}</span>
+                                        {{/showresults}}
+                                    </div>
                                 </div>
+                                {{#showresults}}
+                                    <div class="mod-praisonslotpoll-progress-track" aria-hidden="true">
+                                        <div class="mod-praisonslotpoll-progress-bar" style="width: {{percentage}}%;"></div>
+                                    </div>
+                                    {{#showvoternames}}
+                                        {{#hasvoters}}
+                                            <div class="mod-praisonslotpoll-voters">
+                                                <strong>{{#str}}voters, mod_praisonslotpoll{{/str}}:</strong> {{voterslist}}
+                                            </div>
+                                        {{/hasvoters}}
+                                    {{/showvoternames}}
+                                {{/showresults}}
                             </div>
-                            {{#showresults}}
-                                <div class="mod-praisonslotpoll-progress-track" aria-hidden="true">
-                                    <div class="mod-praisonslotpoll-progress-bar" style="width: {{percentage}}%;"></div>
-                                </div>
-                                {{#showvoternames}}
-                                    {{#hasvoters}}
-                                        <div class="mod-praisonslotpoll-voters">
-                                            <strong>{{#str}}voters, mod_praisonslotpoll{{/str}}:</strong> {{voterslist}}
-                                        </div>
-                                    {{/hasvoters}}
-                                {{/showvoternames}}
-                            {{/showresults}}
-                        </div>
-                    {{/options}}
-                </div>
+                        {{/options}}
+                    </div>
+                </fieldset>
 
                 {{#isvotingopen}}
                     <div class="mod-praisonslotpoll-actions">
@@ -247,8 +256,9 @@
                         </button>
                         <span class="mod-praisonslotpoll-meta-item"
                               aria-live="polite"
+                              aria-atomic="true"
                               data-region="praisonslotpoll-selection-count"
-                              data-label-template="{{selectioncountertemplate}}"></span>
+                              data-label-template="{{selectioncounttemplate}}">{{initialselectioncount}}</span>
                     </div>
                 {{/isvotingopen}}
             </form>
@@ -283,7 +293,7 @@
                                 {{/timerange}}
                                 {{#location}}
                                     <span class="mod-praisonslotpoll-slot-time">
-                                        {{#str}}slotlocation, mod_praisonslotpoll{{/str}}: {{location}}
+                                        {{#str}}location, mod_praisonslotpoll{{/str}}: {{location}}
                                     </span>
                                 {{/location}}
                             </div>
@@ -324,9 +334,9 @@
     {{#canconfirm}}
         {{#showconfirmpanel}}
             <section class="mod-praisonslotpoll-panel" aria-labelledby="praisonslotpoll-confirm-heading">
-                <h3 id="praisonslotpoll-confirm-heading" class="mod-praisonslotpoll-panel-heading">
+                <h2 id="praisonslotpoll-confirm-heading" class="h5 mod-praisonslotpoll-panel-heading">
                     {{#str}}confirmslotheading, mod_praisonslotpoll{{/str}}
-                </h3>
+                </h2>
 
                 {{#hasaidraft}}
                     <div class="mod-praisonslotpoll-ai-box mb-3" role="region" aria-label="{{#str}}aidraftheading, mod_praisonslotpoll{{/str}}">
@@ -349,7 +359,7 @@
                         <label for="praisonslotpoll-confirmoptionid">
                             {{#str}}selectslotconfirm, mod_praisonslotpoll{{/str}}
                         </label>
-                        <select id="praisonslotpoll-confirmoptionid" name="confirmoptionid" class="form-control">
+                        <select id="praisonslotpoll-confirmoptionid" name="confirmoptionid" class="custom-select form-select">
                             {{#confirmoptions}}
                                 <option value="{{id}}" {{#selected}}selected="selected"{{/selected}}>{{displaylabel}}</option>
                             {{/confirmoptions}}
@@ -363,7 +373,8 @@
                         <textarea id="praisonslotpoll-confirmnote"
                                   name="confirmnote"
                                   rows="3"
-                                  class="form-control">{{confirmnotevalue}}</textarea>
+                                  class="form-control"
+                                  placeholder="{{#str}}confirmnoteplaceholder, mod_praisonslotpoll{{/str}}">{{confirmnotevalue}}</textarea>
                     </div>
 
                     <div class="mod-praisonslotpoll-checkbox-row">
@@ -405,7 +416,7 @@
                         <label for="praisonslotpoll-aioptionid" class="mb-0">
                             {{#str}}aidraftslotlabel, mod_praisonslotpoll{{/str}}
                         </label>
-                        <select id="praisonslotpoll-aioptionid" name="confirmoptionid" class="form-control">
+                        <select id="praisonslotpoll-aioptionid" name="confirmoptionid" class="custom-select form-select">
                             {{#confirmoptions}}
                                 <option value="{{id}}" {{#selected}}selected="selected"{{/selected}}>{{displaylabel}}</option>
                             {{/confirmoptions}}
@@ -420,9 +431,9 @@
 
         {{#showreopenpanel}}
             <section class="mod-praisonslotpoll-panel" aria-labelledby="praisonslotpoll-reopen-heading">
-                <h3 id="praisonslotpoll-reopen-heading" class="mod-praisonslotpoll-panel-heading">
+                <h2 id="praisonslotpoll-reopen-heading" class="h5 mod-praisonslotpoll-panel-heading">
                     {{#str}}reopenpollheading, mod_praisonslotpoll{{/str}}
-                </h3>
+                </h2>
                 <p class="mb-2">{{#str}}reopenpolldesc, mod_praisonslotpoll{{/str}}</p>
                 <form method="post"
                       action="{{viewurl}}"

@@ -18,6 +18,8 @@ declare(strict_types=1);
 
 namespace mod_praisonslotpoll;
 
+use core\task\manager as task_manager;
+use mod_praisonslotpoll\task\send_confirmation_notifications;
 use moodle_exception;
 
 /**
@@ -268,5 +270,268 @@ final class groups_test extends \advanced_testcase {
         $DB->set_field('praisonslotpoll', 'publishnames', 1, ['id' => $pollalways->id]);
         $mgralways = manager::create_from_instance((int) $pollalways->id);
         $this->assertTrue($mgralways->can_user_see_voter_names((int) $student->id));
+    }
+
+    /**
+     * Test confirm_slot() and reopen_poll() group authorization rules (C1).
+     */
+    public function test_confirm_and_reopen_group_authorization(): void {
+        global $DB;
+
+        $this->resetAfterTest();
+
+        $gen = $this->getDataGenerator();
+        /** @var \mod_praisonslotpoll_generator $plugingen */
+        $plugingen = $gen->get_plugin_generator('mod_praisonslotpoll');
+
+        $course = $gen->create_course(['groupmode' => SEPARATEGROUPS, 'groupmodeforce' => 1]);
+        $groupa = $gen->create_group(['courseid' => $course->id, 'name' => 'Group A']);
+        $groupb = $gen->create_group(['courseid' => $course->id, 'name' => 'Group B']);
+
+        $editingteacher = $gen->create_and_enrol($course, 'editingteacher');
+        $groupateacher = $gen->create_and_enrol($course, 'teacher');
+        $groupbteacher = $gen->create_and_enrol($course, 'teacher');
+        groups_add_member($groupa->id, $groupateacher->id);
+        groups_add_member($groupb->id, $groupbteacher->id);
+
+        $poll = $gen->create_module(
+            'praisonslotpoll',
+            ['course' => $course->id, 'name' => 'Auth Poll', 'slots' => []],
+            ['groupmode' => SEPARATEGROUPS]
+        );
+        $optshared = $plugingen->create_option((int) $poll->id, ['label' => 'Shared Slot', 'groupid' => 0]);
+        $opta = $plugingen->create_option((int) $poll->id, ['label' => 'Group A Slot', 'groupid' => (int) $groupa->id]);
+
+        $manager = manager::create_from_instance((int) $poll->id);
+        $teacherrole = $DB->get_record('role', ['shortname' => 'teacher'], '*', MUST_EXIST);
+        assign_capability('mod/praisonslotpoll:confirm', CAP_ALLOW, $teacherrole->id, $manager->get_context()->id);
+        assign_capability('moodle/site:accessallgroups', CAP_PROHIBIT, $teacherrole->id, $manager->get_context()->id);
+
+        // 1. confirm_slot() rejects $groupid = -1 (never escalates to 0).
+        try {
+            $manager->confirm_slot((int) $optshared->id, (int) $editingteacher->id, '', false, false, -1);
+            $this->fail('Expected confirm_slot with groupid=-1 to throw error:invalidgroup.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:invalidgroup', $ex->errorcode);
+        }
+
+        // 2. confirm_slot() rejects mismatched $groupid vs $option->groupid.
+        try {
+            $manager->confirm_slot((int) $opta->id, (int) $editingteacher->id, '', false, false, (int) $groupb->id);
+            $this->fail('Expected confirm_slot with mismatched groupid vs option->groupid to throw error:invalidgroup.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:invalidgroup', $ex->errorcode);
+        }
+
+        // 3. Non-accessallgroups teacher cannot confirm with groupid=0 or foreign group.
+        try {
+            $manager->confirm_slot((int) $optshared->id, (int) $groupbteacher->id, '', false, false, 0);
+            $this->fail('Expected restricted teacher confirming groupid=0 in SEPARATEGROUPS to throw error:invalidgroup.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:invalidgroup', $ex->errorcode);
+        }
+
+        // 4. Confirming a group-only slot with groupid=0 scopes calendar event and queued task to $option->groupid.
+        $confirmed = $manager->confirm_slot((int) $opta->id, (int) $editingteacher->id, 'Group A only', true, true, 0);
+        $calevent = $DB->get_record('event', ['id' => $confirmed->calendareventid], '*', MUST_EXIST);
+        $this->assertSame((int) $groupa->id, (int) $calevent->groupid);
+
+        $tasks = task_manager::get_adhoc_tasks(send_confirmation_notifications::class);
+        $this->assertCount(1, $tasks);
+        $this->assertSame((int) $groupa->id, (int) reset($tasks)->get_custom_data()->groupid);
+
+        // 5. reopen_poll() rejects $groupid = -1.
+        try {
+            $manager->reopen_poll((int) $editingteacher->id, -1);
+            $this->fail('Expected reopen_poll with groupid=-1 to throw error:invalidgroup.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:invalidgroup', $ex->errorcode);
+        }
+
+        // 6. Non-accessallgroups teacher in Group B cannot reopen Group A's confirmed poll.
+        try {
+            $manager->reopen_poll((int) $groupbteacher->id, (int) $groupb->id);
+            $this->fail('Expected Group B restricted teacher reopening Group A poll to throw error:invalidgroup.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:invalidgroup', $ex->errorcode);
+        }
+        try {
+            $manager->reopen_poll((int) $groupbteacher->id, (int) $groupa->id);
+            $this->fail('Expected Group B restricted teacher passing Group A to reopen_poll to throw error:invalidgroup.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:invalidgroup', $ex->errorcode);
+        }
+
+        // 7. Non-accessallgroups teacher in Group A CAN reopen Group A's confirmed poll.
+        $manager->reopen_poll((int) $groupateacher->id, (int) $groupa->id);
+        $this->assertFalse($manager->is_confirmed());
+    }
+
+    /**
+     * Test can_user_see_confirmed_slot() and build_ical() enforce SEPARATEGROUPS isolation (C4).
+     */
+    public function test_separate_groups_confirmed_slot_and_ical_isolation(): void {
+        $this->resetAfterTest();
+
+        $gen = $this->getDataGenerator();
+        /** @var \mod_praisonslotpoll_generator $plugingen */
+        $plugingen = $gen->get_plugin_generator('mod_praisonslotpoll');
+
+        $course = $gen->create_course(['groupmode' => SEPARATEGROUPS, 'groupmodeforce' => 1]);
+        $groupa = $gen->create_group(['courseid' => $course->id, 'name' => 'Group A']);
+        $groupb = $gen->create_group(['courseid' => $course->id, 'name' => 'Group B']);
+
+        $teacher = $gen->create_and_enrol($course, 'editingteacher');
+        $studenta = $gen->create_and_enrol($course, 'student');
+        $studentb = $gen->create_and_enrol($course, 'student');
+        $studentnone = $gen->create_and_enrol($course, 'student');
+        groups_add_member($groupa->id, $studenta->id);
+        groups_add_member($groupb->id, $studentb->id);
+
+        $poll = $gen->create_module(
+            'praisonslotpoll',
+            ['course' => $course->id, 'name' => 'Secret Group Poll', 'slots' => []],
+            ['groupmode' => SEPARATEGROUPS]
+        );
+        $optshared = $plugingen->create_option((int) $poll->id, ['label' => 'Shared Slot', 'groupid' => 0]);
+        $opta = $plugingen->create_option((int) $poll->id, ['label' => 'Group A Secret', 'groupid' => (int) $groupa->id]);
+
+        $manager = manager::create_from_instance((int) $poll->id);
+
+        // Case 1: Group A option confirmed.
+        $manager->confirm_slot((int) $opta->id, (int) $teacher->id, 'Group A secret note', true, false, (int) $groupa->id);
+
+        $this->assertTrue($manager->can_user_see_confirmed_slot((int) $teacher->id));
+        $this->assertTrue($manager->can_user_see_confirmed_slot((int) $studenta->id));
+        $this->assertFalse($manager->can_user_see_confirmed_slot((int) $studentb->id));
+        $this->assertFalse($manager->can_user_see_confirmed_slot((int) $studentnone->id));
+
+        $this->assertStringContainsString('Group A Secret', $manager->build_ical((int) $studenta->id));
+        $this->assertStringContainsString('Group A Secret', $manager->build_ical((int) $teacher->id));
+
+        foreach ([$studentb, $studentnone] as $blocked) {
+            try {
+                $manager->build_ical((int) $blocked->id);
+                $this->fail('Expected unauthorized student to be blocked from build_ical().');
+            } catch (moodle_exception $ex) {
+                $this->assertSame('error:invalidgroup', $ex->errorcode);
+            }
+        }
+
+        // Case 2: Shared option (groupid=0) confirmed with Group A calendar event still blocks Group B & ungrouped.
+        $manager->reopen_poll((int) $teacher->id);
+        $manager->confirm_slot((int) $optshared->id, (int) $teacher->id, 'Scoped via event', true, false, (int) $groupa->id);
+
+        $this->assertTrue($manager->can_user_see_confirmed_slot((int) $studenta->id));
+        $this->assertFalse($manager->can_user_see_confirmed_slot((int) $studentb->id));
+        $this->assertFalse($manager->can_user_see_confirmed_slot((int) $studentnone->id));
+
+        try {
+            $manager->build_ical((int) $studentb->id);
+            $this->fail('Expected Group B student to be blocked from Group A calendar-scoped iCal.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:invalidgroup', $ex->errorcode);
+        }
+    }
+
+    /**
+     * Test VISIBLEGROUPS blocks group spoofing on voting and enforces global maxvotes across groups (H3).
+     */
+    public function test_visible_groups_voting_and_global_capacity_enforcement(): void {
+        $this->resetAfterTest();
+
+        $gen = $this->getDataGenerator();
+        /** @var \mod_praisonslotpoll_generator $plugingen */
+        $plugingen = $gen->get_plugin_generator('mod_praisonslotpoll');
+
+        $course = $gen->create_course(['groupmode' => VISIBLEGROUPS, 'groupmodeforce' => 1]);
+        $groupa = $gen->create_group(['courseid' => $course->id, 'name' => 'Group A']);
+        $groupb = $gen->create_group(['courseid' => $course->id, 'name' => 'Group B']);
+
+        $studenta = $gen->create_and_enrol($course, 'student');
+        $studentb = $gen->create_and_enrol($course, 'student');
+        groups_add_member($groupa->id, $studenta->id);
+        groups_add_member($groupb->id, $studentb->id);
+
+        $poll = $gen->create_module(
+            'praisonslotpoll',
+            ['course' => $course->id, 'slots' => []],
+            ['groupmode' => VISIBLEGROUPS]
+        );
+        $optglobal = $plugingen->create_option((int) $poll->id, [
+            'label' => 'Global Limited Slot',
+            'groupid' => 0,
+            'maxvotes' => 1,
+        ]);
+        $optb = $plugingen->create_option((int) $poll->id, [
+            'label' => 'Group B Only Slot',
+            'groupid' => (int) $groupb->id,
+        ]);
+
+        $manager = manager::create_from_instance((int) $poll->id);
+
+        // Student A cannot spoof group = Group B to vote on Group B's option.
+        try {
+            $manager->cast_votes((int) $studenta->id, [(int) $optb->id], (int) $groupb->id);
+            $this->fail('Expected VISIBLEGROUPS group spoofing to throw error:invalidgroup.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:invalidgroup', $ex->errorcode);
+        }
+
+        // Student A cannot vote on Group B's option via group = 0 either.
+        try {
+            $manager->cast_votes((int) $studenta->id, [(int) $optb->id], 0);
+            $this->fail('Expected voting on Group B option via group=0 to throw error:invalidoption.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:invalidoption', $ex->errorcode);
+        }
+
+        // Student A takes the single global seat while voting in Group A.
+        $manager->cast_votes((int) $studenta->id, [(int) $optglobal->id], (int) $groupa->id);
+
+        // Student B switching to Group B cannot bypass global maxvotes = 1.
+        try {
+            $manager->cast_votes((int) $studentb->id, [(int) $optglobal->id], (int) $groupb->id);
+            $this->fail('Expected global slot maxvotes=1 to block Group B student in VISIBLEGROUPS.');
+        } catch (moodle_exception $ex) {
+            $this->assertSame('error:slotfull', $ex->errorcode);
+        }
+    }
+
+    /**
+     * Test scoped vote diff preserves votes in other groups even when allowretract = 0 (H6).
+     */
+    public function test_scoped_vote_diff_preserves_other_group_votes(): void {
+        $this->resetAfterTest();
+
+        $gen = $this->getDataGenerator();
+        /** @var \mod_praisonslotpoll_generator $plugingen */
+        $plugingen = $gen->get_plugin_generator('mod_praisonslotpoll');
+
+        $course = $gen->create_course(['groupmode' => SEPARATEGROUPS, 'groupmodeforce' => 1]);
+        $groupa = $gen->create_group(['courseid' => $course->id, 'name' => 'Group A']);
+        $groupb = $gen->create_group(['courseid' => $course->id, 'name' => 'Group B']);
+
+        $multigroupstudent = $gen->create_and_enrol($course, 'student');
+        groups_add_member($groupa->id, $multigroupstudent->id);
+        groups_add_member($groupb->id, $multigroupstudent->id);
+
+        $poll = $gen->create_module(
+            'praisonslotpoll',
+            ['course' => $course->id, 'allowmultiple' => 1, 'allowretract' => 0, 'slots' => []],
+            ['groupmode' => SEPARATEGROUPS]
+        );
+        $opta = $plugingen->create_option((int) $poll->id, ['label' => 'Group A Slot', 'groupid' => (int) $groupa->id]);
+        $optb = $plugingen->create_option((int) $poll->id, ['label' => 'Group B Slot', 'groupid' => (int) $groupb->id]);
+
+        $manager = manager::create_from_instance((int) $poll->id);
+
+        // Vote in Group A, then vote in Group B with allowretract=0; Group A vote must be preserved.
+        $manager->cast_votes((int) $multigroupstudent->id, [(int) $opta->id], (int) $groupa->id);
+        $manager->cast_votes((int) $multigroupstudent->id, [(int) $optb->id], (int) $groupb->id);
+
+        $votes = $manager->get_user_votes((int) $multigroupstudent->id);
+        $this->assertContains((int) $opta->id, $votes);
+        $this->assertContains((int) $optb->id, $votes);
     }
 }

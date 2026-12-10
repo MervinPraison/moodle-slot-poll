@@ -57,7 +57,7 @@ const updateSelectionState = (form) => {
     if (counter) {
         const label = counter.dataset.labelTemplate || '';
         if (label) {
-            counter.textContent = label.replace('{count}', String(selectedCount));
+            counter.textContent = label.replace('{$a}', String(selectedCount));
         } else {
             counter.textContent = String(selectedCount);
         }
@@ -80,6 +80,10 @@ const enhanceConfirmForm = (form) => {
             return;
         }
         event.preventDefault();
+        if (form.dataset.modalPending === '1') {
+            return;
+        }
+        form.dataset.modalPending = '1';
 
         const titleKey = form.dataset.confirmTitleKey || 'confirmactiontitle';
         const bodyKey = form.dataset.confirmBodyKey || 'confirmactionbody';
@@ -98,9 +102,15 @@ const enhanceConfirmForm = (form) => {
             });
 
             form.dataset.modalConfirmed = '1';
-            form.submit();
+            if (typeof form.requestSubmit === 'function') {
+                form.requestSubmit(trigger || undefined);
+            } else {
+                form.submit();
+            }
         } catch {
             // User cancelled the modal; keep focus restored by Moodle's modal handler.
+        } finally {
+            delete form.dataset.modalPending;
         }
     });
 };

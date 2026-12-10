@@ -119,7 +119,9 @@ class backup_praisonslotpoll_activity_structure_step extends backup_activity_str
         }
 
         // Define ID annotations.
-        $poll->annotate_ids('user', 'confirmedby');
+        if ($userinfo) {
+            $poll->annotate_ids('user', 'confirmedby');
+        }
         $option->annotate_ids('group', 'groupid');
         $vote->annotate_ids('user', 'userid');
         $vote->annotate_ids('group', 'groupid');

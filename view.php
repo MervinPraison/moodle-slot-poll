@@ -73,10 +73,11 @@ if (data_submitted() && $action !== '') {
         if ($action === 'vote') {
             require_capability('mod/praisonslotpoll:vote', $context);
             $optionids = optional_param_array('optionids', [], PARAM_INT);
-            $manager->cast_votes((int)$USER->id, $optionids, $groupid);
+            $selected = $manager->cast_votes((int)$USER->id, $optionids, $groupid);
+            $messagekey = $selected === [] ? 'voteretracted' : 'votesaved';
             redirect(
                 $pageurl,
-                get_string('votesaved', 'mod_praisonslotpoll'),
+                get_string($messagekey, 'mod_praisonslotpoll'),
                 null,
                 notification::NOTIFY_SUCCESS
             );
@@ -112,7 +113,7 @@ if (data_submitted() && $action !== '') {
             );
         } else if ($action === 'reopen') {
             require_capability('mod/praisonslotpoll:confirm', $context);
-            $manager->reopen_poll((int)$USER->id);
+            $manager->reopen_poll((int)$USER->id, $groupid);
             redirect(
                 $pageurl,
                 get_string('pollreopened', 'mod_praisonslotpoll'),
@@ -125,7 +126,7 @@ if (data_submitted() && $action !== '') {
                 throw new \moodle_exception('error:aiunavailable', 'mod_praisonslotpoll');
             }
             $confirmoptionid = required_param('confirmoptionid', PARAM_INT);
-            $draft = ai_helper::draft_confirmation_note($manager, $confirmoptionid, (int)$USER->id);
+            $draft = ai_helper::draft_confirmation_note($manager, $confirmoptionid, (int)$USER->id, $groupid);
             if (!isset($SESSION->mod_praisonslotpoll_aidraft) || !is_array($SESSION->mod_praisonslotpoll_aidraft)) {
                 $SESSION->mod_praisonslotpoll_aidraft = [];
             }
@@ -147,11 +148,11 @@ if (data_submitted() && $action !== '') {
 
 // Consume one-time AI draft if present in session.
 $aidraft = '';
-$selectedconfirmoptionid = 0;
+$selectedconfirmid = 0;
 if (isset($SESSION->mod_praisonslotpoll_aidraft[$cm->id])) {
     $stored = $SESSION->mod_praisonslotpoll_aidraft[$cm->id];
     $aidraft = (string)($stored['text'] ?? '');
-    $selectedconfirmoptionid = (int)($stored['optionid'] ?? 0);
+    $selectedconfirmid = (int)($stored['optionid'] ?? 0);
     unset($SESSION->mod_praisonslotpoll_aidraft[$cm->id]);
 }
 
@@ -186,7 +187,7 @@ $renderable = new view_page(
     $groupid,
     $groupmenu,
     $aidraft,
-    $selectedconfirmoptionid
+    $selectedconfirmid
 );
 
 echo $OUTPUT->header();
