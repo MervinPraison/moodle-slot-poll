@@ -751,12 +751,31 @@ class manager {
         global $DB;
 
         $now = time();
+        $existing = $DB->get_records('praisonslotpoll_options', ['pollid' => $this->instance->id]);
+        $confirmedid = (int) $this->instance->confirmedoptionid;
+
+        // Pre-validate confirmed slot protection before opening a delegated transaction.
+        if ($confirmedid > 0 && isset($existing[$confirmedid])) {
+            $confirmedkept = false;
+            foreach ($submittedslots as $rawslot) {
+                $slot = (array) $rawslot;
+                if ((int) ($slot['id'] ?? 0) === $confirmedid) {
+                    if (!empty($slot['delete'])) {
+                        throw new moodle_exception('error:cannotdeleteconfirmedslot', 'mod_praisonslotpoll');
+                    }
+                    $confirmedkept = true;
+                    break;
+                }
+            }
+            if (!$confirmedkept && empty($existing[$confirmedid]->isarchived)) {
+                throw new moodle_exception('error:cannotdeleteconfirmedslot', 'mod_praisonslotpoll');
+            }
+        }
+
         $transaction = $DB->start_delegated_transaction();
 
         try {
-            $existing = $DB->get_records('praisonslotpoll_options', ['pollid' => $this->instance->id]);
             $votecounts = $this->get_vote_counts(0);
-            $confirmedid = (int) $this->instance->confirmedoptionid;
             $seenids = [];
             $sortorder = 0;
 
@@ -857,10 +876,11 @@ class manager {
                 }
             }
 
-            $transaction->allow_commit();
         } catch (\Throwable $e) {
             $transaction->rollback($e);
         }
+
+        $transaction->allow_commit();
     }
 
     /**
@@ -931,43 +951,41 @@ class manager {
             }
 
             $now = time();
-            $transaction = $DB->start_delegated_transaction();
+            $currentvotes = $this->get_user_votes($userid);
+            $availableids = array_map('intval', array_keys($availableoptions));
+            $scopedcurrentvotes = array_values(array_intersect($currentvotes, $availableids));
+            $toadd = [];
+            $toremove = [];
 
-            try {
-                $currentvotes = $this->get_user_votes($userid);
-                $availableids = array_map('intval', array_keys($availableoptions));
-                $scopedcurrentvotes = array_values(array_intersect($currentvotes, $availableids));
+            // Validate all business rules under locks BEFORE starting a delegated DB transaction
+            // so validation exceptions never poison an outer transaction (e.g. on PostgreSQL).
+            if (empty($cleanids)) {
+                if (empty($scopedcurrentvotes) || empty($this->instance->allowmultiple)) {
+                    throw new moodle_exception('error:nooptionselected', 'mod_praisonslotpoll');
+                }
+                if (empty($this->instance->allowretract)) {
+                    throw new moodle_exception('error:retractnotallowed', 'mod_praisonslotpoll');
+                }
+                $toremove = $scopedcurrentvotes;
+                $retractedonly = true;
+            } else {
+                $toadd = array_values(array_diff($cleanids, $scopedcurrentvotes));
+                $toremove = array_values(array_diff($scopedcurrentvotes, $cleanids));
 
-                if (empty($cleanids)) {
-                    if (empty($scopedcurrentvotes) || empty($this->instance->allowmultiple)) {
-                        throw new moodle_exception('error:nooptionselected', 'mod_praisonslotpoll');
-                    }
-                    if (empty($this->instance->allowretract)) {
-                        throw new moodle_exception('error:retractnotallowed', 'mod_praisonslotpoll');
-                    }
+                if (!empty($toremove) && empty($this->instance->allowretract)) {
+                    throw new moodle_exception('error:retractnotallowed', 'mod_praisonslotpoll');
+                }
 
-                    [$insql, $inparams] = $DB->get_in_or_equal($scopedcurrentvotes, SQL_PARAMS_NAMED, 'rm');
-                    $inparams['pollid'] = $this->instance->id;
-                    $inparams['userid'] = $userid;
-                    $DB->delete_records_select(
-                        'praisonslotpoll_votes',
-                        "pollid = :pollid AND userid = :userid AND optionid {$insql}",
-                        $inparams
-                    );
-                    $retractedonly = true;
-                } else {
-                    $toadd = array_values(array_diff($cleanids, $scopedcurrentvotes));
-                    $toremove = array_values(array_diff($scopedcurrentvotes, $cleanids));
+                // Enforce capacity limits under locks before mutating votes.
+                if (!empty($toadd)) {
+                    $this->assert_slot_capacities($toadd, $availableoptions, $groupmode, $effectivegroupid);
+                }
+            }
 
-                    if (!empty($toremove) && empty($this->instance->allowretract)) {
-                        throw new moodle_exception('error:retractnotallowed', 'mod_praisonslotpoll');
-                    }
+            if (!empty($toremove) || !empty($toadd)) {
+                $transaction = $DB->start_delegated_transaction();
 
-                    // Enforce capacity limits inside locks and transaction.
-                    if (!empty($toadd)) {
-                        $this->assert_slot_capacities($toadd, $availableoptions, $groupmode, $effectivegroupid);
-                    }
-
+                try {
                     if (!empty($toremove)) {
                         [$insql, $inparams] = $DB->get_in_or_equal($toremove, SQL_PARAMS_NAMED, 'rm');
                         $inparams['pollid'] = $this->instance->id;
@@ -990,11 +1008,11 @@ class manager {
                         ];
                         $DB->insert_record('praisonslotpoll_votes', $record);
                     }
+                } catch (\Throwable $e) {
+                    $transaction->rollback($e);
                 }
 
                 $transaction->allow_commit();
-            } catch (\Throwable $e) {
-                $transaction->rollback($e);
             }
         } finally {
             foreach (array_reverse($locks) as $lock) {

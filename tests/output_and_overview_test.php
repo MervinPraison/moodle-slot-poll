@@ -222,23 +222,75 @@ final class output_and_overview_test extends \advanced_testcase {
         \core_ai\manager::user_policy_accepted((int) $groupateacher->id, (int) $context->id);
 
         $capturedprompts = [];
-        $mock = $this->createMock(\core_ai\manager::class);
-        $mock->method('get_providers_for_actions')->willReturn([
-            \core_ai\aiactions\generate_text::class => [new stdClass()],
-        ]);
-        if (method_exists(\core_ai\manager::class, 'is_action_enabled_in_context')) {
-            $mock->method('is_action_enabled_in_context')->willReturn(true);
-        }
-        $mock->method('process_action')->willReturnCallback(
-            static function (\core_ai\aiactions\base $action) use (&$capturedprompts) {
-                $capturedprompts[] = (string) $action->get_configuration('prompttext');
-                $response = new \core_ai\aiactions\responses\response_generate_text(true);
-                $response->set_response_data([
-                    'generatedcontent' => '<p>Confirmed for <strong>Tuesday Morning</strong> in Lab 3B.</p>',
-                ]);
-                return $response;
+        $refmethod = new \ReflectionMethod(\core_ai\manager::class, 'get_providers_for_actions');
+        if ($refmethod->isStatic()) {
+            // Moodle 4.5 LTS defines get_providers_for_actions() as static, which PHPUnit mocks cannot stub.
+            $promptsink = new stdClass();
+            $promptsink->prompts = [];
+            $mock = new class ($DB, $promptsink) extends \core_ai\manager {
+                /** @var stdClass Prompt capture sink. */
+                private stdClass $sink;
+
+                /**
+                 * Constructor.
+                 *
+                 * @param \moodle_database $db Database handle.
+                 * @param stdClass $sink Prompt sink.
+                 */
+                public function __construct(\moodle_database $db, stdClass $sink) {
+                    $this->sink = $sink;
+                }
+
+                /**
+                 * Return a synthetic enabled provider for generate_text.
+                 *
+                 * @param array $actions Requested actions.
+                 * @param bool $enabledonly Enabled only flag.
+                 * @return array
+                 */
+                public static function get_providers_for_actions(array $actions, bool $enabledonly = false): array {
+                    return [
+                        \core_ai\aiactions\generate_text::class => [new stdClass()],
+                    ];
+                }
+
+                /**
+                 * Capture prompt text and return synthetic HTML response.
+                 *
+                 * @param \core_ai\aiactions\base $action Action instance.
+                 * @return \core_ai\aiactions\responses\response_base
+                 */
+                public function process_action(
+                    \core_ai\aiactions\base $action
+                ): \core_ai\aiactions\responses\response_base {
+                    $this->sink->prompts[] = (string) $action->get_configuration('prompttext');
+                    $response = new \core_ai\aiactions\responses\response_generate_text(true);
+                    $response->set_response_data([
+                        'generatedcontent' => '<p>Confirmed for <strong>Tuesday Morning</strong> in Lab 3B.</p>',
+                    ]);
+                    return $response;
+                }
+            };
+            $capturedprompts = &$promptsink->prompts;
+        } else {
+            $mock = $this->createMock(\core_ai\manager::class);
+            $mock->method('get_providers_for_actions')->willReturn([
+                \core_ai\aiactions\generate_text::class => [new stdClass()],
+            ]);
+            if (method_exists(\core_ai\manager::class, 'is_action_enabled_in_context')) {
+                $mock->method('is_action_enabled_in_context')->willReturn(true);
             }
-        );
+            $mock->method('process_action')->willReturnCallback(
+                static function (\core_ai\aiactions\base $action) use (&$capturedprompts) {
+                    $capturedprompts[] = (string) $action->get_configuration('prompttext');
+                    $response = new \core_ai\aiactions\responses\response_generate_text(true);
+                    $response->set_response_data([
+                        'generatedcontent' => '<p>Confirmed for <strong>Tuesday Morning</strong> in Lab 3B.</p>',
+                    ]);
+                    return $response;
+                }
+            );
+        }
 
         di::set(\core_ai\manager::class, $mock);
 
