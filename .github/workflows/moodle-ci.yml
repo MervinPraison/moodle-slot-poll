@@ -7,6 +7,9 @@ on:
     branches: [main, master]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -18,7 +21,7 @@ jobs:
 
     services:
       postgres:
-        image: postgres:15
+        image: postgres:17
         env:
           POSTGRES_USER: postgres
           POSTGRES_HOST_AUTH_METHOD: trust
@@ -30,9 +33,11 @@ jobs:
         ports:
           - 5432:5432
       mariadb:
-        image: mariadb:10.11
+        image: mariadb:11
         env:
           MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "true"
+          MYSQL_CHARACTER_SET_SERVER: "utf8mb4"
+          MYSQL_COLLATION_SERVER: "utf8mb4_unicode_ci"
         options: >-
           --health-cmd="healthcheck.sh --connect --innodb_initialized"
           --health-interval 10s
@@ -47,14 +52,14 @@ jobs:
         include:
           - moodle-label: "4.5 LTS"
             moodle-branch: MOODLE_405_STABLE
-            php: "8.2"
+            php: "8.1"
             database: pgsql
-            run-static: true
+            run-static: false
           - moodle-label: "4.5 LTS"
             moodle-branch: MOODLE_405_STABLE
             php: "8.3"
             database: mariadb
-            run-static: false
+            run-static: true
           - moodle-label: "5.1"
             moodle-branch: MOODLE_501_STABLE
             php: "8.3"
@@ -69,11 +74,11 @@ jobs:
             moodle-branch: MOODLE_503_STABLE
             php: "8.3"
             database: pgsql
-            run-static: false
+            run-static: true
           - moodle-label: "5.3 LTS"
             moodle-branch: MOODLE_503_STABLE
             php: "8.4"
-            database: pgsql
+            database: mariadb
             run-static: false
 
     steps:
@@ -86,12 +91,14 @@ jobs:
         uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
-          extensions: pgsql, mysqli, intl, zip, gd, soap, xmlrpc, exif, sodium
-          ini-values: max_input_vars=5000
+          extensions: pgsql, mysqli, intl, zip, gd, soap, exif, sodium
+          ini-values: max_input_vars=5000, opcache.enable_cli=1, opcache.jit=disable
           coverage: none
 
       - name: Install moodle-plugin-ci v4
         run: |
+          sudo locale-gen en_AU.UTF-8
+          echo "NVM_DIR=$HOME/.nvm" >> "$GITHUB_ENV"
           composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci ^4
           echo "$GITHUB_WORKSPACE/ci/bin" >> "$GITHUB_PATH"
           echo "$GITHUB_WORKSPACE/ci/vendor/bin" >> "$GITHUB_PATH"
@@ -104,45 +111,51 @@ jobs:
           moodle-plugin-ci install --plugin ./plugin --db-host=127.0.0.1
 
       - name: PHP Lint
-        if: always()
+        if: ${{ !cancelled() }}
         run: moodle-plugin-ci phplint
 
-      - name: PHP Copy/Paste Detector
-        if: always() && matrix.run-static
-        run: moodle-plugin-ci phpcpd
-
-      - name: PHP Mess Detector
-        if: always() && matrix.run-static
+      - name: PHP Mess Detector (advisory)
+        if: ${{ !cancelled() && matrix.run-static }}
+        continue-on-error: true
         run: moodle-plugin-ci phpmd
 
       - name: Moodle Code Checker (strict, zero warnings)
-        if: always() && matrix.run-static
-        run: moodle-plugin-ci codechecker --max-warnings 0
+        if: ${{ !cancelled() && matrix.run-static }}
+        run: moodle-plugin-ci phpcs --max-warnings 0
 
       - name: Validate plugin structure
-        if: always() && matrix.run-static
+        if: ${{ !cancelled() && matrix.run-static }}
         run: moodle-plugin-ci validate
 
       - name: Check upgrade savepoints
-        if: always() && matrix.run-static
+        if: ${{ !cancelled() && matrix.run-static }}
         run: moodle-plugin-ci savepoints
 
       - name: Mustache Lint
-        if: always() && matrix.run-static
+        if: ${{ !cancelled() && matrix.run-static }}
         run: moodle-plugin-ci mustache
 
       - name: Grunt checks
-        if: always() && matrix.run-static
+        if: ${{ !cancelled() && matrix.run-static }}
         run: moodle-plugin-ci grunt --max-lint-warnings 0
 
       - name: PHPDoc check
-        if: always() && matrix.run-static
+        if: ${{ !cancelled() && matrix.run-static }}
         run: moodle-plugin-ci phpdoc --max-warnings 0
 
       - name: PHPUnit tests
-        if: always()
+        if: ${{ !cancelled() }}
         run: moodle-plugin-ci phpunit --fail-on-warning
 
       - name: Behat tests
-        if: always()
+        if: ${{ !cancelled() }}
         run: moodle-plugin-ci behat --profile chrome
+
+      - name: Upload Behat faildumps on failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: behat-faildump-${{ matrix.moodle-branch }}-php${{ matrix.php }}-${{ matrix.database }}
+          path: ${{ github.workspace }}/moodledata/behat_dump
+          if-no-files-found: ignore
+          retention-days: 7

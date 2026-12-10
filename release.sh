@@ -85,8 +85,8 @@ if [[ ! "$SEMVER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 
-if ! grep -qE "^##[[:space:]]+v?${SEMVER}([^0-9]|$)" CHANGES.md; then
-  echo "ERROR: Missing '## v${SEMVER}' (or '## ${SEMVER}') entry in CHANGES.md." >&2
+if ! grep -qE "^##[[:space:]]+\[?v?${SEMVER}\]?([^0-9]|$)" CHANGES.md; then
+  echo "ERROR: Missing '## [${SEMVER}]' (or '## v${SEMVER}') entry in CHANGES.md." >&2
   exit 1
 fi
 

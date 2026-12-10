@@ -83,8 +83,8 @@ jobs:
           fi
           PLUGIN_NAME="${BASH_REMATCH[2]}"
 
-          if [[ -f "CHANGES.md" ]] && ! grep -qE "^##[[:space:]]+v?${TAG_SEMVER}([^0-9]|$)" CHANGES.md; then
-            echo "ERROR: Missing '## v${TAG_SEMVER}' section in CHANGES.md." >&2
+          if [[ -f "CHANGES.md" ]] && ! grep -qE "^##[[:space:]]+\[?v?${TAG_SEMVER}\]?([^0-9]|$)" CHANGES.md; then
+            echo "ERROR: Missing '## [${TAG_SEMVER}]' or '## v${TAG_SEMVER}' section in CHANGES.md." >&2
             exit 1
           fi
 
@@ -159,18 +159,16 @@ jobs:
             --title "${COMPONENT} ${TAG} (${PLUGIN_VERSION})" \
             --generate-notes
 
-  moodle-marketplace:
-    name: Publish to Moodle Plugins Directory (optional)
+  check-marketplace-token:
+    name: Check Moodle Marketplace Token
     needs: [preflight-and-package, github-release]
     runs-on: ubuntu-24.04
-    environment: moodle-production
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
 
     steps:
-      - name: Checkout tag
-        uses: actions/checkout@v4
-
       - name: Check MOODLE_MARKETPLACE_TOKEN availability
-        id: check_token
+        id: check
         env:
           MOODLE_MARKETPLACE_TOKEN: ${{ secrets.MOODLE_MARKETPLACE_TOKEN }}
         run: |
@@ -178,12 +176,15 @@ jobs:
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
-            echo "MOODLE_MARKETPLACE_TOKEN is not set in moodle-production environment; skipping Moodle Plugins Directory upload."
+            echo "MOODLE_MARKETPLACE_TOKEN is not configured; skipping automated Moodle Marketplace upload."
           fi
 
-      - name: Release to Moodle Plugins Directory
-        if: steps.check_token.outputs.enabled == 'true'
-        uses: moodlehq/moodle-plugin-release@v1
-        with:
-          token: ${{ secrets.MOODLE_MARKETPLACE_TOKEN }}
-          version: ${{ needs.preflight-and-package.outputs.tag }}
+  moodle-marketplace:
+    name: Publish to Moodle Marketplace (optional)
+    needs: [preflight-and-package, github-release, check-marketplace-token]
+    if: needs.check-marketplace-token.outputs.enabled == 'true'
+    uses: moodlehq/moodle-plugin-release/.github/workflows/moodle-release.yml@main
+    with:
+      tag: ${{ needs.preflight-and-package.outputs.tag }}
+    secrets:
+      MOODLE_MARKETPLACE_TOKEN: ${{ secrets.MOODLE_MARKETPLACE_TOKEN }}
