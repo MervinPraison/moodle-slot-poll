@@ -156,6 +156,7 @@ jobs:
           ZIP_NAME: ${{ needs.preflight-and-package.outputs.zip_name }}
         run: |
           gh release create "$TAG" "$ZIP_NAME" \
+            --repo "${GITHUB_REPOSITORY}" \
             --title "${COMPONENT} ${TAG} (${PLUGIN_VERSION})" \
             --generate-notes
 
