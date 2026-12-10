@@ -1,0 +1,189 @@
+name: Release Moodle Plugin
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  preflight-and-package:
+    name: Preflight & Clean Archive
+    runs-on: ubuntu-24.04
+    outputs:
+      component: ${{ steps.meta.outputs.component }}
+      plugin_name: ${{ steps.meta.outputs.plugin_name }}
+      plugin_version: ${{ steps.meta.outputs.plugin_version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      zip_name: ${{ steps.meta.outputs.zip_name }}
+
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.3"
+          coverage: none
+
+      - name: Verify version.php and CHANGES.md parity (never mutate version.php)
+        id: meta
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          TAG_SEMVER="${TAG#v}"
+
+          if [[ ! "$TAG_SEMVER" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "ERROR: Tag '$TAG' is not strict vX.Y.Z semver." >&2
+            exit 1
+          fi
+
+          if [[ ! -f "version.php" ]]; then
+            echo "ERROR: version.php not found." >&2
+            exit 1
+          fi
+
+          if [[ ! -f ".gitattributes" ]]; then
+            echo "ERROR: .gitattributes missing." >&2
+            exit 1
+          fi
+
+          META_JSON="$(php -r '
+          define("MOODLE_INTERNAL", true);
+          define("MATURITY_ALPHA", 50);
+          define("MATURITY_BETA", 100);
+          define("MATURITY_RC", 150);
+          define("MATURITY_STABLE", 200);
+          $plugin = new stdClass();
+          require "version.php";
+          echo json_encode([
+              "component" => $plugin->component ?? "",
+              "version"   => (string)($plugin->version ?? ""),
+              "release"   => (string)($plugin->release ?? ""),
+          ]);
+          ')"
+
+          COMPONENT="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["component"])' "$META_JSON")"
+          PLUGIN_VERSION="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["version"])' "$META_JSON")"
+          RELEASE="$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["release"])' "$META_JSON")"
+          RELEASE_SEMVER="${RELEASE#v}"
+
+          if [[ "$RELEASE_SEMVER" != "$TAG_SEMVER" ]]; then
+            echo "ERROR: version.php \$plugin->release ($RELEASE) != tag ($TAG)." >&2
+            exit 1
+          fi
+
+          if [[ ! "$COMPONENT" =~ ^([a-z][a-z0-9]*)_([a-z][a-z0-9]*)$ ]]; then
+            echo "ERROR: Invalid Frankenstyle component '$COMPONENT'." >&2
+            exit 1
+          fi
+          PLUGIN_NAME="${BASH_REMATCH[2]}"
+
+          if [[ -f "CHANGES.md" ]] && ! grep -qE "^##[[:space:]]+v?${TAG_SEMVER}([^0-9]|$)" CHANGES.md; then
+            echo "ERROR: Missing '## v${TAG_SEMVER}' section in CHANGES.md." >&2
+            exit 1
+          fi
+
+          ZIP_NAME="${PLUGIN_NAME}-${TAG}.zip"
+          echo "component=${COMPONENT}" >> "$GITHUB_OUTPUT"
+          echo "plugin_name=${PLUGIN_NAME}" >> "$GITHUB_OUTPUT"
+          echo "plugin_version=${PLUGIN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: PHP syntax lint
+        run: |
+          find . -name '*.php' -not -path './.git/*' -not -path './vendor/*' -not -path './node_modules/*' -print0 \
+            | xargs -0 -n1 php -l >/dev/null
+
+      - name: Build clean git archive ZIP and verify root & zero leaks
+        run: |
+          PLUGIN_NAME="${{ steps.meta.outputs.plugin_name }}"
+          ZIP_NAME="${{ steps.meta.outputs.zip_name }}"
+          git archive --format=zip --prefix="${PLUGIN_NAME}/" HEAD -o "${ZIP_NAME}"
+
+          python3 - "${ZIP_NAME}" "${PLUGIN_NAME}" <<'PY'
+          import sys, zipfile
+          archive, name = sys.argv[1], sys.argv[2]
+          forbidden = {
+              ".git", ".github", ".gitattributes", ".gitignore", ".gitmodules",
+              "AGENTS.md", "release.sh", "phpunit.xml", "phpunit.xml.dist",
+              "composer.lock", "node_modules", "docs", "coverage",
+          }
+          with zipfile.ZipFile(archive) as zf:
+              entries = [n for n in zf.namelist() if not n.endswith("/")]
+              if f"{name}/version.php" not in entries:
+                  sys.exit(f"ERROR: {name}/version.php missing from ZIP root.")
+              leaks = []
+              for e in entries:
+                  rel = e[len(name) + 1:] if e.startswith(f"{name}/") else e
+                  top = rel.split("/", 1)[0]
+                  if not e.startswith(f"{name}/") or top in forbidden or rel.endswith((".DS_Store", ".zip")):
+                      leaks.append(e)
+              if leaks:
+                  sys.exit(f"ERROR: Forbidden files leaked into ZIP: {leaks[:10]}")
+              print(f"Verified {archive}: {len(entries)} files under {name}/")
+          PY
+
+      - name: Upload release archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.zip_name }}
+          path: ${{ steps.meta.outputs.zip_name }}
+          retention-days: 7
+
+  github-release:
+    name: Publish GitHub Release
+    needs: preflight-and-package
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Download release archive
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.preflight-and-package.outputs.zip_name }}
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight-and-package.outputs.tag }}
+          COMPONENT: ${{ needs.preflight-and-package.outputs.component }}
+          PLUGIN_VERSION: ${{ needs.preflight-and-package.outputs.plugin_version }}
+          ZIP_NAME: ${{ needs.preflight-and-package.outputs.zip_name }}
+        run: |
+          gh release create "$TAG" "$ZIP_NAME" \
+            --title "${COMPONENT} ${TAG} (${PLUGIN_VERSION})" \
+            --generate-notes
+
+  moodle-marketplace:
+    name: Publish to Moodle Plugins Directory (optional)
+    needs: [preflight-and-package, github-release]
+    runs-on: ubuntu-24.04
+    environment: moodle-production
+
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+
+      - name: Check MOODLE_MARKETPLACE_TOKEN availability
+        id: check_token
+        env:
+          MOODLE_MARKETPLACE_TOKEN: ${{ secrets.MOODLE_MARKETPLACE_TOKEN }}
+        run: |
+          if [[ -n "$MOODLE_MARKETPLACE_TOKEN" ]]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "MOODLE_MARKETPLACE_TOKEN is not set in moodle-production environment; skipping Moodle Plugins Directory upload."
+          fi
+
+      - name: Release to Moodle Plugins Directory
+        if: steps.check_token.outputs.enabled == 'true'
+        uses: moodlehq/moodle-plugin-release@v1
+        with:
+          token: ${{ secrets.MOODLE_MARKETPLACE_TOKEN }}
+          version: ${{ needs.preflight-and-package.outputs.tag }}

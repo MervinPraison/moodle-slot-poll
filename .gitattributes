@@ -1,0 +1,29 @@
+# Canonical Moodle plugin export-ignore rules for clean `git archive` release ZIPs.
+# Ensures Moodle Plugins Directory & GitHub Release archives contain only runtime plugin code.
+
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/.gitmodules export-ignore
+/.github export-ignore
+/.editorconfig export-ignore
+/.eslintrc* export-ignore
+/.stylelintrc* export-ignore
+/.nvmrc export-ignore
+/.vscode export-ignore
+/.idea export-ignore
+/.phpunit.result.cache export-ignore
+
+/AGENTS.md export-ignore
+/release.sh export-ignore
+/phpunit.xml export-ignore
+/phpunit.xml.dist export-ignore
+/phpcs.xml export-ignore
+/phpcs.xml.dist export-ignore
+/phpstan.neon export-ignore
+/phpstan.neon.dist export-ignore
+/composer.lock export-ignore
+/package-lock.json export-ignore
+/node_modules export-ignore
+/coverage export-ignore
+/docs export-ignore
+*.zip export-ignore

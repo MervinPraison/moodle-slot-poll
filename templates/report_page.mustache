@@ -1,0 +1,196 @@
+{{!
+    This file is part of Moodle - http://moodle.org/
+
+    Moodle is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    Moodle is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with Moodle.  If not, see <http://www.gnu.org/licenses/>.
+}}
+{{!
+    @template mod_praisonslotpoll/report_page
+
+    Teacher response matrix, tallies, export, and AI summary report for PraisonAI Slot Poll.
+
+    Example context (json):
+    {
+        "pollname": "Project Review Meeting",
+        "groupmenu": "",
+        "viewurl": "https://example.com/mod/praisonslotpoll/view.php?id=10",
+        "reporturl": "https://example.com/mod/praisonslotpoll/report.php?id=10",
+        "timezonelabel": "Europe/London",
+        "distinctvoters": 2,
+        "respondentslabel": "2 respondents",
+        "statuslabel": "Open for voting",
+        "hasrows": true,
+        "options": [
+            {
+                "id": 1,
+                "label": "Tuesday Morning",
+                "timerange": "15 Dec 2026, 10:00 AM - 11:00 AM",
+                "votecount": 2,
+                "isconfirmed": false
+            }
+        ],
+        "rows": [
+            {
+                "fullname": "Alex Student",
+                "email": "alex@example.com",
+                "timemodified": "10 Dec 2026, 2:00 PM",
+                "cells": [
+                    {
+                        "voted": true,
+                        "label": "Available"
+                    }
+                ]
+            }
+        ],
+        "canexport": true,
+        "exporturl": "https://example.com/mod/praisonslotpoll/export.php",
+        "cmid": 10,
+        "groupid": 0,
+        "sesskey": "abc123",
+        "exportformats": [
+            {
+                "name": "csv",
+                "label": "Comma separated values (.csv)"
+            }
+        ],
+        "canaisummary": true,
+        "hasaisummary": false,
+        "aisummarytext": ""
+    }
+}}
+<div class="mod-praisonslotpoll-container">
+    {{#groupmenu}}
+        <div class="mod-praisonslotpoll-groupmenu">
+            {{{groupmenu}}}
+        </div>
+    {{/groupmenu}}
+
+    <div class="mod-praisonslotpoll-meta" role="region" aria-label="{{#str}}reportsummary, mod_praisonslotpoll{{/str}}">
+        <span class="mod-praisonslotpoll-meta-item">
+            <strong>{{#str}}pollstatus, mod_praisonslotpoll{{/str}}:</strong>
+            <span>{{statuslabel}}</span>
+        </span>
+        <span class="mod-praisonslotpoll-meta-item">
+            <span>{{respondentslabel}}</span>
+        </span>
+        <span class="mod-praisonslotpoll-meta-item">
+            <strong>{{#str}}yourtimezone, mod_praisonslotpoll{{/str}}:</strong>
+            <span>{{timezonelabel}}</span>
+        </span>
+        <span class="mod-praisonslotpoll-meta-item">
+            <a class="btn btn-outline-secondary btn-sm" href="{{viewurl}}">
+                {{#str}}backtopoll, mod_praisonslotpoll{{/str}}
+            </a>
+        </span>
+    </div>
+
+    {{#canaisummary}}
+        <section class="mod-praisonslotpoll-panel" aria-labelledby="praisonslotpoll-aisummary-heading">
+            <h3 id="praisonslotpoll-aisummary-heading" class="mod-praisonslotpoll-panel-heading">
+                {{#str}}aisummaryheading, mod_praisonslotpoll{{/str}}
+            </h3>
+            {{#hasaisummary}}
+                <div class="mod-praisonslotpoll-ai-box mb-3">{{aisummarytext}}</div>
+            {{/hasaisummary}}
+            <form method="post" action="{{reporturl}}">
+                <input type="hidden" name="sesskey" value="{{sesskey}}">
+                <input type="hidden" name="action" value="aisummary">
+                <input type="hidden" name="group" value="{{groupid}}">
+                <button type="submit" class="btn btn-outline-secondary btn-sm">
+                    {{#str}}generateaisummary, mod_praisonslotpoll{{/str}}
+                </button>
+            </form>
+        </section>
+    {{/canaisummary}}
+
+    {{^hasrows}}
+        <div class="alert alert-info" role="alert">
+            {{#str}}noresponsesyet, mod_praisonslotpoll{{/str}}
+        </div>
+    {{/hasrows}}
+
+    {{#hasrows}}
+        <div class="mod-praisonslotpoll-report-table-wrap">
+            <table class="mod-praisonslotpoll-report-table generaltable">
+                <thead>
+                    <tr>
+                        <th scope="col">{{#str}}participant, mod_praisonslotpoll{{/str}}</th>
+                        {{#options}}
+                            <th scope="col">
+                                <div>{{label}}</div>
+                                {{#timerange}}
+                                    <div class="small">{{timerange}}</div>
+                                {{/timerange}}
+                                {{#isconfirmed}}
+                                    <span class="mod-praisonslotpoll-badge mod-praisonslotpoll-badge-confirmed">
+                                        {{#str}}confirmedbadge, mod_praisonslotpoll{{/str}}
+                                    </span>
+                                {{/isconfirmed}}
+                            </th>
+                        {{/options}}
+                        <th scope="col">{{#str}}lastupdated, mod_praisonslotpoll{{/str}}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {{#rows}}
+                        <tr>
+                            <th scope="row">{{fullname}}</th>
+                            {{#cells}}
+                                {{#voted}}
+                                    <td class="mod-praisonslotpoll-report-vote-yes" aria-label="{{label}}">&#10003;</td>
+                                {{/voted}}
+                                {{^voted}}
+                                    <td class="mod-praisonslotpoll-report-vote-no" aria-label="{{label}}">&mdash;</td>
+                                {{/voted}}
+                            {{/cells}}
+                            <td>{{timemodified}}</td>
+                        </tr>
+                    {{/rows}}
+                </tbody>
+                <tfoot>
+                    <tr>
+                        <th scope="row">{{#str}}totalvotes, mod_praisonslotpoll{{/str}}</th>
+                        {{#options}}
+                            <td class="mod-praisonslotpoll-report-vote-yes">{{votecount}}</td>
+                        {{/options}}
+                        <td>{{distinctvoters}}</td>
+                    </tr>
+                </tfoot>
+            </table>
+        </div>
+    {{/hasrows}}
+
+    {{#canexport}}
+        <section class="mod-praisonslotpoll-panel" aria-labelledby="praisonslotpoll-export-heading">
+            <h3 id="praisonslotpoll-export-heading" class="mod-praisonslotpoll-panel-heading">
+                {{#str}}exportresponses, mod_praisonslotpoll{{/str}}
+            </h3>
+            <form method="get" action="{{exporturl}}" class="mod-praisonslotpoll-export-form">
+                <input type="hidden" name="id" value="{{cmid}}">
+                <input type="hidden" name="group" value="{{groupid}}">
+                <input type="hidden" name="sesskey" value="{{sesskey}}">
+                <div class="mod-praisonslotpoll-form-group mb-0">
+                    <label for="praisonslotpoll-dataformat">{{#str}}exportformat, mod_praisonslotpoll{{/str}}</label>
+                    <select id="praisonslotpoll-dataformat" name="dataformat" class="form-control">
+                        {{#exportformats}}
+                            <option value="{{name}}">{{label}}</option>
+                        {{/exportformats}}
+                    </select>
+                </div>
+                <button type="submit" class="btn btn-primary">
+                    {{#str}}download, core{{/str}}
+                </button>
+            </form>
+        </section>
+    {{/canexport}}
+</div>

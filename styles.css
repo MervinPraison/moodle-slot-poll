@@ -1,0 +1,237 @@
+/* Styles for mod_praisonslotpoll - Bootstrap 4 & 5 and dark-mode compatible. */
+
+.mod-praisonslotpoll-container {
+    display: flex;
+    flex-direction: column;
+    gap: 1.25rem;
+}
+
+.mod-praisonslotpoll-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem 1.25rem;
+    align-items: center;
+    padding: 0.75rem 1rem;
+    border: 1px solid var(--bs-border-color, #dee2e6);
+    border-radius: 0.5rem;
+    background-color: var(--bs-tertiary-bg, rgba(128, 128, 128, 0.08));
+    color: var(--bs-body-color, inherit);
+}
+
+.mod-praisonslotpoll-meta-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    font-size: 0.9rem;
+}
+
+.mod-praisonslotpoll-confirmed-banner {
+    padding: 1rem 1.25rem;
+    border: 2px solid var(--bs-success, #198754);
+    border-radius: 0.5rem;
+    background-color: var(--bs-tertiary-bg, rgba(25, 135, 84, 0.08));
+    color: var(--bs-body-color, inherit);
+}
+
+.mod-praisonslotpoll-confirmed-header {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 0.5rem;
+}
+
+.mod-praisonslotpoll-slot-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+
+.mod-praisonslotpoll-slot-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--bs-border-color, #dee2e6);
+    border-radius: 0.5rem;
+    background-color: var(--bs-body-bg, transparent);
+    color: var(--bs-body-color, inherit);
+    transition: border-color 0.15s ease-in-out;
+}
+
+.mod-praisonslotpoll-slot-card-selected {
+    border-color: var(--bs-primary, #0f6cbf);
+}
+
+.mod-praisonslotpoll-slot-card-confirmed {
+    border: 2px solid var(--bs-success, #198754);
+}
+
+.mod-praisonslotpoll-slot-card-full {
+    opacity: 0.8;
+}
+
+.mod-praisonslotpoll-slot-row {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0.75rem;
+}
+
+.mod-praisonslotpoll-slot-choice {
+    display: flex;
+    align-items: flex-start;
+    gap: 0.75rem;
+    flex: 1 1 18rem;
+}
+
+.mod-praisonslotpoll-slot-input {
+    margin-top: 0.25rem;
+    width: 1.15rem;
+    height: 1.15rem;
+    flex-shrink: 0;
+}
+
+.mod-praisonslotpoll-slot-details {
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+
+.mod-praisonslotpoll-slot-title {
+    font-weight: 600;
+    font-size: 1rem;
+}
+
+.mod-praisonslotpoll-slot-time {
+    font-size: 0.92rem;
+    color: var(--bs-secondary-color, inherit);
+}
+
+.mod-praisonslotpoll-slot-badges {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.mod-praisonslotpoll-badge {
+    display: inline-block;
+    padding: 0.2rem 0.55rem;
+    border-radius: 999px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    border: 1px solid var(--bs-border-color, #dee2e6);
+    background-color: var(--bs-tertiary-bg, rgba(128, 128, 128, 0.12));
+    color: var(--bs-body-color, inherit);
+}
+
+.mod-praisonslotpoll-badge-confirmed {
+    border-color: var(--bs-success, #198754);
+    color: var(--bs-success, #198754);
+}
+
+.mod-praisonslotpoll-badge-full {
+    border-color: var(--bs-warning, #b45309);
+    color: var(--bs-warning-text-emphasis, inherit);
+}
+
+.mod-praisonslotpoll-progress-track {
+    width: 100%;
+    height: 0.5rem;
+    border-radius: 999px;
+    overflow: hidden;
+    background-color: var(--bs-tertiary-bg, rgba(128, 128, 128, 0.18));
+}
+
+.mod-praisonslotpoll-progress-bar {
+    height: 100%;
+    background-color: var(--bs-primary, #0f6cbf);
+}
+
+.mod-praisonslotpoll-voters {
+    font-size: 0.85rem;
+    color: var(--bs-secondary-color, inherit);
+}
+
+.mod-praisonslotpoll-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+    margin-top: 0.5rem;
+}
+
+.mod-praisonslotpoll-panel {
+    padding: 1rem 1.25rem;
+    border: 1px solid var(--bs-border-color, #dee2e6);
+    border-radius: 0.5rem;
+    background-color: var(--bs-tertiary-bg, rgba(128, 128, 128, 0.06));
+}
+
+.mod-praisonslotpoll-panel-heading {
+    margin-top: 0;
+    margin-bottom: 0.75rem;
+    font-size: 1.1rem;
+    font-weight: 600;
+}
+
+.mod-praisonslotpoll-form-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-bottom: 0.85rem;
+}
+
+.mod-praisonslotpoll-checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    margin-bottom: 0.5rem;
+}
+
+.mod-praisonslotpoll-ai-box {
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--bs-border-color, #dee2e6);
+    border-left: 4px solid var(--bs-info, #0dcaf0);
+    border-radius: 0.35rem;
+    background-color: var(--bs-body-bg, transparent);
+    white-space: pre-wrap;
+}
+
+.mod-praisonslotpoll-report-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.mod-praisonslotpoll-report-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.mod-praisonslotpoll-report-table th,
+.mod-praisonslotpoll-report-table td {
+    padding: 0.6rem 0.75rem;
+    border: 1px solid var(--bs-border-color, #dee2e6);
+    vertical-align: middle;
+}
+
+.mod-praisonslotpoll-report-vote-yes {
+    text-align: center;
+    font-weight: 700;
+    color: var(--bs-success, #198754);
+}
+
+.mod-praisonslotpoll-report-vote-no {
+    text-align: center;
+    color: var(--bs-secondary-color, inherit);
+}
+
+.mod-praisonslotpoll-export-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.75rem;
+}

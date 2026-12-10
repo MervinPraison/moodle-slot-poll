@@ -1,0 +1,148 @@
+name: Moodle Plugin CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Moodle ${{ matrix.moodle-label }} / PHP ${{ matrix.php }} / ${{ matrix.database }}
+    runs-on: ubuntu-24.04
+
+    services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: "true"
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 3306:3306
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - moodle-label: "4.5 LTS"
+            moodle-branch: MOODLE_405_STABLE
+            php: "8.2"
+            database: pgsql
+            run-static: true
+          - moodle-label: "4.5 LTS"
+            moodle-branch: MOODLE_405_STABLE
+            php: "8.3"
+            database: mariadb
+            run-static: false
+          - moodle-label: "5.1"
+            moodle-branch: MOODLE_501_STABLE
+            php: "8.3"
+            database: pgsql
+            run-static: false
+          - moodle-label: "5.2"
+            moodle-branch: MOODLE_502_STABLE
+            php: "8.4"
+            database: mariadb
+            run-static: false
+          - moodle-label: "5.3 LTS"
+            moodle-branch: MOODLE_503_STABLE
+            php: "8.3"
+            database: pgsql
+            run-static: false
+          - moodle-label: "5.3 LTS"
+            moodle-branch: MOODLE_503_STABLE
+            php: "8.4"
+            database: pgsql
+            run-static: false
+
+    steps:
+      - name: Checkout plugin
+        uses: actions/checkout@v4
+        with:
+          path: plugin
+
+      - name: Setup PHP ${{ matrix.php }}
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: pgsql, mysqli, intl, zip, gd, soap, xmlrpc, exif, sodium
+          ini-values: max_input_vars=5000
+          coverage: none
+
+      - name: Install moodle-plugin-ci v4
+        run: |
+          composer create-project -n --no-dev --prefer-dist moodlehq/moodle-plugin-ci ci ^4
+          echo "$GITHUB_WORKSPACE/ci/bin" >> "$GITHUB_PATH"
+          echo "$GITHUB_WORKSPACE/ci/vendor/bin" >> "$GITHUB_PATH"
+
+      - name: Install Moodle (${{ matrix.moodle-branch }})
+        env:
+          DB: ${{ matrix.database }}
+          MOODLE_BRANCH: ${{ matrix.moodle-branch }}
+        run: |
+          moodle-plugin-ci install --plugin ./plugin --db-host=127.0.0.1
+
+      - name: PHP Lint
+        if: always()
+        run: moodle-plugin-ci phplint
+
+      - name: PHP Copy/Paste Detector
+        if: always() && matrix.run-static
+        run: moodle-plugin-ci phpcpd
+
+      - name: PHP Mess Detector
+        if: always() && matrix.run-static
+        run: moodle-plugin-ci phpmd
+
+      - name: Moodle Code Checker (strict, zero warnings)
+        if: always() && matrix.run-static
+        run: moodle-plugin-ci codechecker --max-warnings 0
+
+      - name: Validate plugin structure
+        if: always() && matrix.run-static
+        run: moodle-plugin-ci validate
+
+      - name: Check upgrade savepoints
+        if: always() && matrix.run-static
+        run: moodle-plugin-ci savepoints
+
+      - name: Mustache Lint
+        if: always() && matrix.run-static
+        run: moodle-plugin-ci mustache
+
+      - name: Grunt checks
+        if: always() && matrix.run-static
+        run: moodle-plugin-ci grunt --max-lint-warnings 0
+
+      - name: PHPDoc check
+        if: always() && matrix.run-static
+        run: moodle-plugin-ci phpdoc --max-warnings 0
+
+      - name: PHPUnit tests
+        if: always()
+        run: moodle-plugin-ci phpunit --fail-on-warning
+
+      - name: Behat tests
+        if: always()
+        run: moodle-plugin-ci behat --profile chrome
