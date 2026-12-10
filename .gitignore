@@ -7,8 +7,8 @@ Thumbs.db
 # Dependencies & Build Artifacts
 node_modules/
 vendor/
-dist/
-build/
+/dist/
+/build/
 *.zip
 *.log
 
