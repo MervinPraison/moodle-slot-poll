@@ -875,7 +875,6 @@ class manager {
                     ]);
                 }
             }
-
         } catch (\Throwable $e) {
             $transaction->rollback($e);
         }
